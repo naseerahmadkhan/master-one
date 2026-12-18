@@ -4,6 +4,10 @@
 //   - Gevay & Danner (arXiv:1408.0032v3): conservative pressure-draw bias
 //   - Midgame killer defense/attack: live placement/midgame forks & sliding double-mill hinges
 import { MILLS, ADJACENT, JUNCTIONS, EMPTY, POINT_COUNT, other } from './board.js';
+
+// 2-neighbor dead-end corners (vulnerable to suffocation blockades).
+const OUTER_CORNERS = [0, 2, 4, 6];
+const INNER_CORNERS = [16, 18, 20, 22];
 import { isFlying } from './rules.js';
 import { EVAL } from '../config.js';
 
@@ -22,6 +26,7 @@ function sideFeatures(s, color) {
   let mobility = 0;
   let blocked = 0;
   let openMills = 0; // closed mills with at least one movable stone
+  let lockedMills = 0; // closed mills with ZERO legal exits (dead-weight blockade traps)
   let doubleMills = 0; // active sliding hinge: moving a closed-mill piece into a 2-in-a-row closes a new mill
 
   for (const line of MILLS) {
@@ -51,6 +56,7 @@ function sideFeatures(s, color) {
           }
         }
         if (canOpen) openMills++;
+        else lockedMills++;
       }
     } else if (mine === 2 && empty === 1) {
       twos++;
@@ -97,6 +103,10 @@ function sideFeatures(s, color) {
   }
 
   for (const p of JUNCTIONS) if (b[p] === color) junction++;
+  let outerCorners = 0;
+  let innerCorners = 0;
+  for (const p of OUTER_CORNERS) if (b[p] === color) outerCorners++;
+  for (const p of INNER_CORNERS) if (b[p] === color) innerCorners++;
 
   if (flying) {
     for (let p = 0; p < POINT_COUNT; p++) if (b[p] === EMPTY) mobility++;
@@ -120,7 +130,10 @@ function sideFeatures(s, color) {
     mobility,
     blocked,
     openMills,
+    lockedMills,
     doubleMills,
+    outerCorners,
+    innerCorners,
     flying,
     placing,
   };
@@ -212,9 +225,30 @@ export function evaluate(s, weights = EVAL) {
     score += (myFork - oppFork) * 0.65;
   }
 
+  // Non-linear blockade danger: squeezing a non-flying side to <=3 legal moves is critical.
+  if (!opening) {
+    score += blockadePenalty(opp) - blockadePenalty(me);
+    score += 24 * (opp.lockedMills - me.lockedMills);
+  }
+
+  // Discourage piling 3+ stones onto 2-neighbor dead-end corners of the same ring.
+  const myCornerPen = Math.max(0, me.outerCorners - 2) * 14 + Math.max(0, me.innerCorners - 2) * 12;
+  const oppCornerPen = Math.max(0, opp.outerCorners - 2) * 14 + Math.max(0, opp.innerCorners - 2) * 12;
+  score += oppCornerPen - myCornerPen;
+
   if (!opening) {
     score += pressureDrawBias(me, opp) - pressureDrawBias(opp, me);
   }
 
   return score;
+}
+
+// Steep penalty when a non-flying side runs out of legal moves (prevents corner-trap blockades).
+function blockadePenalty(side) {
+  if (side.flying || side.placing) return 0;
+  if (side.mobility === 0) return 300;
+  if (side.mobility === 1) return 110;
+  if (side.mobility === 2) return 50;
+  if (side.mobility === 3) return 18;
+  return 0;
 }

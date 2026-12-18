@@ -74,9 +74,28 @@ export function findBestMove(state, options = {}) {
     return false;
   }
 
+  // Checks if placing/moving a piece from `from` to `to` creates a live 2-in-a-row line
+  // (key pruning boost for the 48-54 move flying endgame tree).
+  function createsTwoInRow(to, me, from) {
+    for (const line of MILLS_BY_POINT[to]) {
+      let mine = 0;
+      let empty = 0;
+      for (const pt of line) {
+        if (pt === to) continue;
+        if (pt === from) empty++;
+        else if (s.board[pt] === me) mine++;
+        else if (s.board[pt] === 0) empty++;
+      }
+      if (mine === 1 && empty === 1) return true;
+    }
+    return false;
+  }
+
   function orderMoves(moves, ttMove, ply) {
     const k = killers[ply] || [];
-    const opp = other(s.turn);
+    const me = s.turn;
+    const opp = other(me);
+    const isFlyingNow = s.hand[me] === 0 && s.onBoard[me] === 3;
     for (const m of moves) {
       let score = history[(m.from + 1) * 24 + m.to];
       if (m.remove >= 0) {
@@ -84,7 +103,13 @@ export function findBestMove(state, options = {}) {
         score += 5000;
         if (blocksOpponent(m.remove, opp)) score += 1200;
         if (JUNCTIONS.includes(m.remove)) score += 450;
-      } else if (blocksOpponent(m.to, opp)) score += 2500;
+      } else if (blocksOpponent(m.to, opp)) {
+        score += 2500;
+      } else if (isFlyingNow) {
+        // Tame the 48-54 move flying branching factor by searching threats & junctions first.
+        if (createsTwoInRow(m.to, me, m.from)) score += 1100;
+        if (JUNCTIONS.includes(m.to)) score += 400;
+      }
       if (sameMove(m, k[0])) score += 900;
       else if (sameMove(m, k[1])) score += 800;
       if (sameMove(m, ttMove)) score += 100000;
@@ -269,6 +294,17 @@ export function findBestMove(state, options = {}) {
       if (e !== ABORT) throw e;
     }
     chosen = pool[Math.floor(random() * pool.length)];
+  }
+
+  // Ply-1 corner-punish rule (Ultra): never answer a passive non-junction opening with
+  // another corner when a 4-way middle-ring junction is open.
+  if (
+    ultra &&
+    state.hand[1] + state.hand[2] === 17 &&
+    !JUNCTIONS.includes(chosen.to)
+  ) {
+    const freeJunction = rootMoves.find((m) => JUNCTIONS.includes(m.to));
+    if (freeJunction) chosen = freeJunction;
   }
 
   return {

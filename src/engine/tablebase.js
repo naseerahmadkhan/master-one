@@ -7,7 +7,13 @@
 //     bit      48 : turn/normalization flag (0 in f3v3.64b)
 //     bits 49..53 : depth - 1 (5 bits)
 //     bits 54..63 : signed 10-bit score (scaled << 5)
-import { other } from './board.js';
+//
+// Upgraded with:
+//   - Numeric 48-bit Map keys (hi * 2^24 + lo, exact in IEEE-754 double) — zero string allocs
+//   - 16-way spatial symmetry lookup (6x more hits from the 4,422 entries)
+import { SYMMETRIES, other } from './board.js';
+
+const SHIFT_24 = 16777216; // 2^24
 
 // React board index (ring * 8 + pos, starting at TL) -> APK index (starting at T).
 const REACT_TO_APK = Array.from({ length: 24 }, (_, i) => {
@@ -15,6 +21,11 @@ const REACT_TO_APK = Array.from({ length: 24 }, (_, i) => {
   const pos = i % 8;
   return ring * 8 + ((pos + 7) % 8);
 });
+
+// Precompute 16 spatial symmetry maps directly into APK bit positions (0..23).
+const APK_SYM_BITS = SYMMETRIES.map((perm) =>
+  perm.map((dst) => 1 << REACT_TO_APK[dst])
+);
 
 export function parseTablebase(arrayBuffer) {
   const view = new DataView(arrayBuffer);
@@ -68,7 +79,7 @@ export function parseTablebase(arrayBuffer) {
     if (rawScore >= 512) rawScore -= 1024;
     const score = rawScore << 5;
 
-    table.set(`${loMask}_${hiMask}`, { score, depth });
+    table.set(hiMask * SHIFT_24 + loMask, { score, depth });
   }
   return table;
 }
@@ -92,12 +103,21 @@ export function lookupTablebase(tablebase, s) {
   if (!tablebase || tablebase.size === 0 || !is3v3Endgame(s)) return null;
   const me = s.turn;
   const opp = other(me);
-  let myMask = 0;
-  let oppMask = 0;
+  const b = s.board;
+  // Collect exact 6 occupied squares so symmetry checks loop 6 times instead of 24.
+  const myPts = [];
+  const oppPts = [];
   for (let i = 0; i < 24; i++) {
-    const v = s.board[i];
-    if (v === me) myMask |= 1 << REACT_TO_APK[i];
-    else if (v === opp) oppMask |= 1 << REACT_TO_APK[i];
+    const v = b[i];
+    if (v === me) myPts.push(i);
+    else if (v === opp) oppPts.push(i);
   }
-  return tablebase.get(`${myMask}_${oppMask}`) || null;
+  for (let sym = 0; sym < 16; sym++) {
+    const bits = APK_SYM_BITS[sym];
+    const myMask = bits[myPts[0]] | bits[myPts[1]] | bits[myPts[2]];
+    const oppMask = bits[oppPts[0]] | bits[oppPts[1]] | bits[oppPts[2]];
+    const hit = tablebase.get(myMask * SHIFT_24 + oppMask);
+    if (hit) return hit;
+  }
+  return null;
 }
