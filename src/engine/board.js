@@ -41,6 +41,32 @@ MILLS.forEach((line) => line.forEach((p) => MILLS_BY_POINT[p].push(line)));
 // Points with four neighbours (the middle ring's side midpoints).
 export const JUNCTIONS = [9, 11, 13, 15];
 
+// 16 exact board symmetries (Gasser 1996, Section 4.1):
+// 4 rotations x 2 reflections x 2 ring swaps (outer ring 0 <-> inner ring 2).
+export const SYMMETRIES = [];
+export const INV_SYMMETRIES = [];
+for (let swap = 0; swap < 2; swap++) {
+  for (let flip = 0; flip < 2; flip++) {
+    for (let rot = 0; rot < 4; rot++) {
+      const perm = new Array(POINT_COUNT);
+      const inv = new Array(POINT_COUNT);
+      for (let ring = 0; ring < 3; ring++) {
+        const nr = swap ? 2 - ring : ring;
+        for (let pos = 0; pos < 8; pos++) {
+          const fp = flip ? (8 - pos) % 8 : pos;
+          const np = (fp + rot * 2) % 8;
+          const src = index(ring, pos);
+          const dst = index(nr, np);
+          perm[src] = dst;
+          inv[dst] = src;
+        }
+      }
+      SYMMETRIES.push(perm);
+      INV_SYMMETRIES.push(inv);
+    }
+  }
+}
+
 // Normalised (0..1) screen position of every point, measured directly from
 // the decompiled APK's brettsw.jpg (800x800) line centers.
 const RING_MARGIN = [0.1088, 0.2281, 0.3531];

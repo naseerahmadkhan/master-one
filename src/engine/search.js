@@ -1,11 +1,10 @@
 // Negamax alpha-beta search (principal variation search) with iterative deepening,
-// a transposition table, killer/history move ordering, repetition awareness,
-// 3-vs-3 endgame tablebase (f3v3.64b), cross-game experience/variation learning
-// (exp.wmd / var.wmd equivalent), optional Ultra capture extension & strategy weights,
-// and a node + time budget.
-import { legalMoves, applyMove, undoMove, cloneState, totalPieces, positionKey, sameMove } from './rules.js';
+// 16-way symmetry-normalized transposition table & exp/var learning (Gasser 1996),
+// killer/history move ordering, repetition awareness, 3-vs-3 endgame tablebase (f3v3.64b),
+// optional Ultra capture extension & strategy weights, and a node + time budget.
+import { legalMoves, applyMove, undoMove, cloneState, totalPieces, positionKey, canonicalPosition, sameMove } from './rules.js';
 import { evaluate } from './evaluate.js';
-import { MILLS_BY_POINT, other } from './board.js';
+import { MILLS_BY_POINT, SYMMETRIES, INV_SYMMETRIES, other } from './board.js';
 import { lookupTablebase } from './tablebase.js';
 import { EVAL, SEARCH, RULES, ULTRA } from '../config.js';
 
@@ -23,14 +22,15 @@ function shuffle(list, random) {
   }
 }
 
-// options: maxNodes, maxMs, maxDepth, minDepth, random,
-//          history     (Map position key -> times seen in the real game),
-//          experience  (Map position key -> { score, depth, ts } learned across games),
-//          variations  (Map position key -> { bias, games, ts } learned from wins/losses),
-//          tablebase   (Map lo_hi -> { score, depth } decoded from f3v3.64b),
-//          ultra       (boolean: enables capture/mill tactical extensions),
-//          evalWeights (custom EVAL weights for Ultra dynamic strategy profiles),
-//          variety     (false = always play the single best move)
+function mapMove(m, table) {
+  if (!m) return null;
+  return {
+    from: m.from >= 0 ? table[m.from] : -1,
+    to: table[m.to],
+    remove: m.remove >= 0 ? table[m.remove] : -1,
+  };
+}
+
 export function findBestMove(state, options = {}) {
   const maxNodes = options.maxNodes || 100;
   const maxDepth = options.maxDepth || SEARCH.maxDepth;
@@ -58,9 +58,10 @@ export function findBestMove(state, options = {}) {
   let limit = maxNodes;
   let canAbort = false;
 
+  // Learned variation bias looked up via 16-way canonical symmetry key.
   function variationBiasForCurrent() {
-    if (!variations) return 0;
-    const entry = variations.get(positionKey(s));
+    if (!variations || variations.size === 0) return 0;
+    const entry = variations.get(canonicalPosition(s).key);
     return entry && Number.isFinite(entry.bias) ? entry.bias : 0;
   }
 
@@ -121,12 +122,11 @@ export function findBestMove(state, options = {}) {
       }
     }
 
-    // Consult learned experience table (exp.wmd equivalent).
-    // Skip when Ultra uses a non-default strategy profile so personality stays fresh.
-    const useExp = experience && (!ultra || evalWeights === EVAL);
-    const key = depth >= 2 || (useExp && depth <= 0) ? positionKey(s) : null;
-    if (useExp && key !== null) {
-      const exp = experience.get(key);
+    // 16-way symmetry-normalized key for TT + learned experience table.
+    const useExp = experience && experience.size > 0 && (!ultra || evalWeights === EVAL);
+    const canon = depth >= 2 || (useExp && depth <= 0) ? canonicalPosition(s) : null;
+    if (useExp && canon !== null) {
+      const exp = experience.get(canon.key);
       if (exp && exp.depth >= depth && Math.abs(exp.score) < WIN - 100) {
         return exp.score;
       }
@@ -136,10 +136,11 @@ export function findBestMove(state, options = {}) {
 
     const startAlpha = alpha;
     let ttMove = null;
-    if (key !== null) {
-      const hit = table.get(key);
+    if (canon !== null) {
+      const hit = table.get(canon.key);
       if (hit) {
-        ttMove = hit.move;
+        // Transform stored canonical move back into the current board orientation.
+        ttMove = hit.move ? mapMove(hit.move, SYMMETRIES[canon.sym]) : null;
         if (hit.depth >= depth) {
           if (hit.flag === EXACT) return hit.score;
           if (hit.flag === LOWER && hit.score > alpha) alpha = hit.score;
@@ -157,7 +158,6 @@ export function findBestMove(state, options = {}) {
     let bestMove = null;
     let first = true;
     for (const m of moves) {
-      // Ultra tactical extension: look 1 ply deeper after a mill capture so horizon traps are seen.
       const extend = ultra && extLeft > 0 && m.remove >= 0 && depth === 1 ? 1 : 0;
       const nextDepth = depth - 1 + extend;
       const nextExt = extLeft - extend;
@@ -190,14 +190,16 @@ export function findBestMove(state, options = {}) {
       }
     }
 
-    if (key !== null && Math.abs(best) < WIN - 100 && table.size < MAX_TT_SIZE) {
+    if (canon !== null && Math.abs(best) < WIN - 100 && table.size < MAX_TT_SIZE) {
       const flag = best <= startAlpha ? UPPER : best >= beta ? LOWER : EXACT;
-      table.set(key, { depth, score: best, flag, move: bestMove });
+      // Store bestMove in canonical orientation so any symmetric board can reuse it safely.
+      const canonMove = bestMove ? mapMove(bestMove, INV_SYMMETRIES[canon.sym]) : null;
+      table.set(canon.key, { depth, score: best, flag, move: canonMove });
     }
     return best;
   }
 
-  const rootKey = positionKey(state);
+  const rootKey = canonicalPosition(state).key;
   const rootMoves = legalMoves(s);
   if (rootMoves.length === 0) return null;
   if (rootMoves.length === 1) {

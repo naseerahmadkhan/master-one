@@ -2,7 +2,7 @@
 // tracks results, adaptive rating, cross-game position learning (exp/var),
 // the f3v3.64b 3-vs-3 endgame tablebase, and dynamic Ultra mode.
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { createState, cloneState, legalMoves, applyMove, getResult, positionKey, totalPieces } from '../engine/rules.js';
+import { createState, cloneState, legalMoves, applyMove, getResult, positionKey, canonicalPositionKey, totalPieces } from '../engine/rules.js';
 import { findBestMove } from '../engine/search.js';
 import { loadTablebase } from '../engine/tablebase.js';
 import { WHITE, BLACK, EMPTY, other } from '../engine/board.js';
@@ -217,7 +217,7 @@ export default function useMorrisGame() {
     const seen = (repetitions.current.get(key) || 0) + 1;
     repetitions.current.set(key, seen);
     if (byEngine) {
-      enginePositionsRef.current.push(key);
+      enginePositionsRef.current.push(canonicalPositionKey(s));
     }
 
     let result = getResult(s);

@@ -1,5 +1,5 @@
 // Game rules: state, legal moves, applying and undoing moves, game result.
-import { ADJACENT, MILLS_BY_POINT, EMPTY, WHITE, POINT_COUNT, other } from './board.js';
+import { ADJACENT, MILLS_BY_POINT, SYMMETRIES, EMPTY, WHITE, POINT_COUNT, other } from './board.js';
 import { RULES } from '../config.js';
 
 // A move is { from, to, remove }.  from = -1 means "place from hand",
@@ -27,9 +27,30 @@ export function cloneState(s) {
 
 export const totalPieces = (s, color) => s.onBoard[color] + s.hand[color];
 
+// Exact orientation key (used for threefold repetition checks in real play).
 export function positionKey(s) {
   return s.board.join('') + s.turn + s.hand[1] + s.hand[2];
 }
+
+// Symmetry-normalized canonical key (Gasser 1996, 16-fold reduction).
+// One cached TT entry or learned exp/var entry covers all 16 rotated/mirrored/ring-swapped boards.
+export function canonicalPosition(s) {
+  const b = s.board;
+  let bestKey = null;
+  let bestSym = 0;
+  for (let sym = 0; sym < SYMMETRIES.length; sym++) {
+    const perm = SYMMETRIES[sym];
+    let str = '';
+    for (let i = 0; i < POINT_COUNT; i++) str += b[perm[i]];
+    if (bestKey === null || str < bestKey) {
+      bestKey = str;
+      bestSym = sym;
+    }
+  }
+  return { key: bestKey + s.turn + s.hand[1] + s.hand[2], sym: bestSym };
+}
+
+export const canonicalPositionKey = (s) => canonicalPosition(s).key;
 
 function formsMill(board, to, color, from) {
   for (const line of MILLS_BY_POINT[to]) {
