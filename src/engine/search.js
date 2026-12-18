@@ -1,19 +1,21 @@
-// Negamax alpha-beta search (principal variation search) with iterative deepening,
-// 32-way symmetry-normalized transposition table & exp/var learning (Gasser 1996 + color-swap),
-// killer/history move ordering, repetition awareness, 3-vs-3 endgame tablebase (f3v3.64b),
-// optional Ultra capture extension & strategy weights, and a node + time budget.
+/**
+ * Negamax alpha-beta search (principal variation search) with iterative deepening,
+ * 32-way symmetry-normalized transposition table with depth-preferred replacement,
+ * cross-game experience/variation learning, killer/history & flying move ordering,
+ * unconditional repetition detection, optional endgame tablebase hook (disabled by
+ * default via config.TABLEBASE.enabled), and node + time budgets.
+ */
 import { legalMoves, applyMove, undoMove, cloneState, totalPieces, positionKey, canonicalPosition, sameMove } from './rules.js';
 import { evaluate } from './evaluate.js';
 import { MILLS_BY_POINT, SYMMETRIES, INV_SYMMETRIES, JUNCTIONS, other } from './board.js';
 import { lookupTablebase } from './tablebase.js';
-import { EVAL, SEARCH, RULES, ULTRA } from '../config.js';
+import { EVAL, SEARCH, RULES, TABLEBASE } from '../config.js';
 
 const WIN = 30000;
 const EXACT = 0;
 const LOWER = 1;
 const UPPER = 2;
 const ABORT = { abort: true };
-const MAX_TT_SIZE = 150000;
 
 function shuffle(list, random) {
   for (let i = list.length - 1; i > 0; i--) {
@@ -31,6 +33,12 @@ function mapMove(m, table) {
   };
 }
 
+/**
+ * Find the best move for `state.turn` using iterative-deepening PVS alpha-beta.
+ * @param {object} state - Current game state (not mutated).
+ * @param {object} [options={}] - Search budget, learning maps, and eval profile options.
+ * @returns {object|null} Best move metadata, or null if no legal moves exist.
+ */
 export function findBestMove(state, options = {}) {
   const maxNodes = options.maxNodes || 100;
   const maxDepth = options.maxDepth || SEARCH.maxDepth;
@@ -41,7 +49,7 @@ export function findBestMove(state, options = {}) {
   const gameHistory = options.history || new Map();
   const experience = options.experience || null;
   const variations = options.variations || null;
-  const tablebase = options.tablebase || null;
+  const tablebase = TABLEBASE.enabled ? options.tablebase || null : null;
   const ultra = Boolean(options.ultra);
   const evalWeights = options.evalWeights || EVAL;
   const variety = options.variety !== false;
@@ -58,7 +66,6 @@ export function findBestMove(state, options = {}) {
   let limit = maxNodes;
   let canAbort = false;
 
-  // Learned variation bias looked up via 32-way canonical symmetry key (spatial + color-swap).
   function variationBiasForCurrent() {
     if (!variations || variations.size === 0) return 0;
     const entry = variations.get(canonicalPosition(s).key);
@@ -74,8 +81,6 @@ export function findBestMove(state, options = {}) {
     return false;
   }
 
-  // Checks if placing/moving a piece from `from` to `to` creates a live 2-in-a-row line
-  // (key pruning boost for the 48-54 move flying endgame tree).
   function createsTwoInRow(to, me, from) {
     for (const line of MILLS_BY_POINT[to]) {
       let mine = 0;
@@ -99,15 +104,11 @@ export function findBestMove(state, options = {}) {
     for (const m of moves) {
       let score = history[(m.from + 1) * 24 + m.to];
       if (m.remove >= 0) {
-        score += 5000; // Base capture value
-
-        // FIX: Explicitly check if this capture breaks an opponent's active 2-in-a-row threat
+        score += 5000;
         let breaksThreat = false;
         for (const line of MILLS_BY_POINT[m.remove]) {
           let oppCount = 0;
-          for (const p of line) {
-            if (s.board[p] === opp) oppCount++;
-          }
+          for (const p of line) if (s.board[p] === opp) oppCount++;
           if (oppCount === 2) {
             breaksThreat = true;
             break;
@@ -118,7 +119,6 @@ export function findBestMove(state, options = {}) {
       } else if (blocksOpponent(m.to, opp)) {
         score += 2500;
       } else if (isFlyingNow) {
-        // Tame the 48-54 move flying branching factor by searching threats & junctions first.
         if (createsTwoInRow(m.to, me, m.from)) score += 1100;
         if (JUNCTIONS.includes(m.to)) score += 400;
       }
@@ -130,8 +130,19 @@ export function findBestMove(state, options = {}) {
     moves.sort((a, b) => b.order - a.order);
   }
 
-  function negamax(depth, alpha, beta, ply, extLeft) {
-    // FIX: Check repetition unconditionally, not gated by s.quiet >= 4
+  function storeTransposition(key, depth, score, flag, bestMove, sym) {
+    const existing = table.get(key);
+    // Depth-preferred replacement: always overwrite shallower entries even at capacity.
+    if (existing) {
+      if (depth < existing.depth) return;
+    } else if (table.size >= SEARCH.maxTtSize) {
+      return;
+    }
+    const canonMove = bestMove ? mapMove(bestMove, INV_SYMMETRIES[sym]) : null;
+    table.set(key, { depth, score, flag, move: canonMove });
+  }
+
+  function negamax(depth, alpha, beta, ply) {
     if (repetition) {
       const key = positionKey(s);
       if (path.has(key) || (gameHistory.get(key) || 0) >= 2) {
@@ -140,33 +151,27 @@ export function findBestMove(state, options = {}) {
       }
       path.add(key);
       try {
-        return search(depth, alpha, beta, ply, extLeft);
+        return search(depth, alpha, beta, ply);
       } finally {
         path.delete(key);
       }
     }
-    return search(depth, alpha, beta, ply, extLeft);
+    return search(depth, alpha, beta, ply);
   }
 
-  function search(depth, alpha, beta, ply, extLeft) {
+  function search(depth, alpha, beta, ply) {
     nodes++;
     if (canAbort && nodes > limit) throw ABORT;
-    // FIX: Check time limit twice as often (every 128 nodes) to avoid ANR overshoot on mobile
-    if (canAbort && (nodes & 127) === 0 && Date.now() - startTime > maxMs) throw ABORT;
+    if (canAbort && (nodes & SEARCH.timeCheckMask) === 0 && Date.now() - startTime > maxMs) throw ABORT;
 
     if (totalPieces(s, s.turn) < 3) return -WIN + ply;
     if (s.quiet >= RULES.quietPliesForDraw) return 0;
 
-    // 3-vs-3 endgame tablebase (f3v3.64b) exact score lookup.
-    // FIX: Always trust tablebase entry when found, without gating on tb.depth >= depth
     if (tablebase) {
       const tb = lookupTablebase(tablebase, s);
-      if (tb) {
-        return tb.score;
-      }
+      if (tb) return tb.score;
     }
 
-    // 32-way symmetry-normalized key (spatial + color-swap) for TT + learned experience table.
     const useExp = experience && experience.size > 0 && (!ultra || evalWeights === EVAL);
     const canon = depth >= 2 || (useExp && depth <= 0) ? canonicalPosition(s) : null;
     if (useExp && canon !== null) {
@@ -183,7 +188,6 @@ export function findBestMove(state, options = {}) {
     if (canon !== null) {
       const hit = table.get(canon.key);
       if (hit) {
-        // Transform stored canonical move back into the current board orientation.
         ttMove = hit.move ? mapMove(hit.move, SYMMETRIES[canon.sym]) : null;
         if (hit.depth >= depth) {
           if (hit.flag === EXACT) return hit.score;
@@ -202,17 +206,13 @@ export function findBestMove(state, options = {}) {
     let bestMove = null;
     let first = true;
     for (const m of moves) {
-      const extend = ultra && extLeft > 0 && m.remove >= 0 && depth === 1 && ply <= 6 ? 1 : 0;
-      const nextDepth = depth - 1 + extend;
-      const nextExt = extLeft - extend;
-
       const undo = applyMove(s, m);
       let score;
       if (first) {
-        score = -negamax(nextDepth, -beta, -alpha, ply + 1, nextExt);
+        score = -negamax(depth - 1, -beta, -alpha, ply + 1);
       } else {
-        score = -negamax(nextDepth, -alpha - 1, -alpha, ply + 1, nextExt);
-        if (score > alpha && score < beta) score = -negamax(nextDepth, -beta, -alpha, ply + 1, nextExt);
+        score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
+        if (score > alpha && score < beta) score = -negamax(depth - 1, -beta, -alpha, ply + 1);
       }
       undoMove(s, undo);
       first = false;
@@ -234,11 +234,9 @@ export function findBestMove(state, options = {}) {
       }
     }
 
-    if (canon !== null && Math.abs(best) < WIN - 100 && table.size < MAX_TT_SIZE) {
+    if (canon !== null && Math.abs(best) < WIN - 100) {
       const flag = best <= startAlpha ? UPPER : best >= beta ? LOWER : EXACT;
-      // Store bestMove in canonical orientation so any symmetric board can reuse it safely.
-      const canonMove = bestMove ? mapMove(bestMove, INV_SYMMETRIES[canon.sym]) : null;
-      table.set(canon.key, { depth, score: best, flag, move: canonMove });
+      storeTransposition(canon.key, depth, best, flag, bestMove, canon.sym);
     }
     return best;
   }
@@ -251,7 +249,6 @@ export function findBestMove(state, options = {}) {
   }
   shuffle(rootMoves, random);
 
-  const extStart = ultra ? ULTRA.maxExtensionPlies : 0;
   let best = { move: rootMoves[0], score: 0, depth: 0 };
   let order = rootMoves.slice();
 
@@ -263,7 +260,7 @@ export function findBestMove(state, options = {}) {
     try {
       for (const m of order) {
         const undo = applyMove(s, m);
-        const rawScore = -negamax(depth - 1, -WIN - 1, -alpha, 1, extStart);
+        const rawScore = -negamax(depth - 1, -WIN - 1, -alpha, 1);
         const bias = Math.abs(rawScore) < WIN - 100 ? variationBiasForCurrent() : 0;
         const score = rawScore + bias;
         undoMove(s, undo);
@@ -298,7 +295,7 @@ export function findBestMove(state, options = {}) {
         const undo = applyMove(s, m);
         const bias = variationBiasForCurrent();
         const effFloor = floor - bias;
-        const score = -negamax(best.depth - 1, -effFloor, -effFloor + 1, 1, extStart) + bias;
+        const score = -negamax(best.depth - 1, -effFloor, -effFloor + 1, 1) + bias;
         undoMove(s, undo);
         if (score >= floor) {
           pool.push(m);
@@ -309,17 +306,6 @@ export function findBestMove(state, options = {}) {
       if (e !== ABORT) throw e;
     }
     chosen = pool[Math.floor(random() * pool.length)];
-  }
-
-  // Ply-1 corner-punish rule (Ultra): never answer a passive non-junction opening with
-  // another corner when a 4-way middle-ring junction is open.
-  if (
-    ultra &&
-    state.hand[1] + state.hand[2] === 17 &&
-    !JUNCTIONS.includes(chosen.to)
-  ) {
-    const freeJunction = rootMoves.find((m) => JUNCTIONS.includes(m.to));
-    if (freeJunction) chosen = freeJunction;
   }
 
   return {

@@ -3,7 +3,7 @@ import Dialog, { DialogButton } from './Dialog.jsx';
 import { APP_NAME } from '../config.js';
 
 // Matches APK About dialog strings from f.smali:
-// Title: "Master One", Message: "(c) Theo Heinze 2002-2012, www.theinze.net", Button: "Wow !"
+// Title: "Master One", Message: "(c) Naseer Khan 2018-2026, www.naseer.one", Button: "Wow !"
 export default function AboutDialog({ visible, onClose }) {
   return (
     <Dialog
@@ -12,7 +12,7 @@ export default function AboutDialog({ visible, onClose }) {
       onClose={onClose}
       actions={<DialogButton label="Wow !" primary onClick={onClose} />}
     >
-      <p>(c) Theo Heinze 2002-2012, www.theinze.net</p>
+      <p>(c) Naseer Khan 2018-2026, www.naseer.one</p>
     </Dialog>
   );
 }

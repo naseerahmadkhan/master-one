@@ -1,34 +1,38 @@
-# Master One (React web, plain JavaScript)
+# Master One (React web)
 
-Nine Men's Morris against the computer, running in the browser. The engine, rules and
-game controller are the same as in the React Native version.
+Nine Men's Morris against the computer, running 100% offline in the browser with editable pure React/SVG/CSS artwork matching the original Android UI.
 
-## Run it
+## Run & Test
 
-```
+```bash
 npm install
-npm run dev
+npm run dev      # local dev server (usually http://localhost:5173)
+npm test         # Node engine test suite (symmetry, undo, eval, 3v3)
+npm run build    # static production bundle in dist/
 ```
-
-Open the address Vite prints (usually http://localhost:5173).
-`npm run build` makes a static site in `dist/` that you can upload to any web host.
 
 ## Layout
 
-```
+```text
 index.html, vite.config.js, package.json
 src/main.jsx, App.jsx, styles.css
-src/config.js              levels, rating, evaluation weights, timing (edit numbers here)
-src/engine/                board, rules, evaluate, search, rating (shared with the native app)
-src/game/useMorrisGame.js  game controller (shared with the native app)
-src/storage/storage.js     saves the search budget in localStorage
-src/components/            Board (SVG), PieceCounter, ThinkingGear, Dialog, LevelDialog, AboutDialog
+src/config.js              levels, rating, evaluation weights & tuning, pacing, tablebase toggle
+src/engine/                board, rules, evaluate, search, rating, tablebase, persistent worker
+src/storage/               localStorage budget persistence & cross-game exp/var learning
+src/game/                  useMorrisGame controller & humanize pacing helpers
+src/components/            Board, PieceCounter, ThinkingGear, dialogs & SVG/CSS artwork
 src/screens/               SplashScreen, GameScreen
+tests/engine.test.js       automated engine invariants & regression checks
 ```
 
-Difficulty and rating work exactly as in the native version: level = search budget
-(Beginner 10, Intermediate 3000, Master 200000 nodes), rating = 400 + 300 * log10(nodes),
-and the budget changes after each game (win x1.25, loss x0.85, draw x1.0, quit early x0.97).
+## AI Engine Overview
 
-Each move also has a hard time cap (`SEARCH.maxMs`, 5 seconds), so a slow device never freezes on Master.
-If Master feels too slow on your emulator, lower the Master `nodes` value or `maxMs` in `src/config.js`.
+- **Search:** Iterative-deepening negamax PVS alpha-beta with killer/history heuristics, flying-phase move ordering, unconditional repetition checks, and a depth-preferred transposition table (`SEARCH.maxTtSize = 150000`).
+- **32-Way Symmetry:** Combines Gasser's (1996) 16 board symmetries (rotations, flips, inner/outer ring swap) with color-swap normalization so the TT and `localStorage` experience/variation tables share entries across White and Black.
+- **Evaluation:** All weights and tactical constants live in `src/config.js` (`EVAL` and `EVAL_TUNING`) and remain strictly invariant under all 32 symmetries, covering opening junction control, sliding double-mill hinges, placement/midgame/endgame forks, non-linear blockade cliffs, locked mills, symmetric dead-end corner penalties, and conservative pressure-draw bias.
+- **Difficulty & Adaptive Rating:**
+  - `Beginner` (10 nodes), `Intermediate` (3,000 nodes), and `Master` (200,000 nodes) adapt between games (`win ×1.25`, `loss ×0.85`, `draw ×1.0`, `quit early ×0.97`) and are **clamped at Master** so players are never auto-promoted into Ultra.
+  - `Ultra` (`750,000` base / `1,800,000` escalated nodes) must be selected explicitly from the Level dialog, rotates four strategic profiles for variety, never weakens after a match, and escalates immediately if the human leads or `<= 6` pieces remain.
+  - The displayed Elo (`400 + 300 * log10(nodes)`) is a heuristic budget scale rather than a calibrated tournament rating, and Ultra is strong but not mathematically unbeatable (Nine Men's Morris is a solved draw requiring multi-GB retrograde tables).
+- **Persistent Web Worker:** One worker is reused across turns to avoid per-move startup and serialization overhead.
+- **Tablebase Note (`f3v3.64b`):** Disabled by default (`TABLEBASE.enabled = false` in `src/config.js`) because exhaustive 3v3 verification showed the APK's binary encoding contradicts forced wins under the current decoder. Re-enable only after generating a verified tablebase.

@@ -1,6 +1,8 @@
-// Game controller: turns taps into moves, runs the engine in a Web Worker,
-// tracks results, adaptive rating, cross-game position learning (exp/var),
-// the f3v3.64b 3-vs-3 endgame tablebase, and dynamic Ultra mode.
+/**
+ * Game controller hook: handles user taps, runs AI searches in a persistent
+ * Web Worker, tracks adaptive ratings (capped at Master unless Ultra is selected
+ * explicitly), manages cross-game exp/var learning, and rotates Ultra profiles.
+ */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createState, cloneState, legalMoves, applyMove, getResult, positionKey, canonicalPositionKey, totalPieces } from '../engine/rules.js';
 import { findBestMove } from '../engine/search.js';
@@ -16,7 +18,7 @@ import {
   saveVariations,
   applyVariationLearning,
 } from '../storage/learning.js';
-import { EVAL, RULES, SEARCH, ULTRA, ULTRA_PROFILES } from '../config.js';
+import { EVAL, RULES, SEARCH, TABLEBASE, ULTRA, ULTRA_PROFILES } from '../config.js';
 import { thinkTime, slideTime } from './humanize.js';
 
 const newGameId = () => String(Date.now()) + Math.random();
@@ -58,11 +60,13 @@ export default function useMorrisGame() {
   const repetitions = useRef(new Map());
   const experienceRef = useRef(new Map());
   const variationsRef = useRef(new Map());
-  const tablebaseRef = useRef(null); // lazy fallback if Worker is unavailable
+  const tablebaseRef = useRef(null); // lazy fallback only if TABLEBASE.enabled and Worker fails
   const enginePositionsRef = useRef([]);
   const ultraProfileIdxRef = useRef(pickNextProfileIndex(-1));
   const timers = useRef([]);
   const workerRef = useRef(null);
+  const workerReqRef = useRef(0);
+  const workerHandlersRef = useRef(new Map());
 
   const commit = useCallback((patch) => {
     ref.current = { ...ref.current, ...patch };
@@ -75,20 +79,35 @@ export default function useMorrisGame() {
     timers.current.push(setTimeout(fn, ms));
   };
 
-  const stopWorker = () => {
-    if (workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
-    }
-  };
-
   const clearTimers = () => {
     timers.current.forEach(clearTimeout);
     timers.current = [];
   };
 
-  // Compute live search parameters. In Ultra mode, rotate strategy profiles per game
-  // and escalate depth/disable variety immediately if the human is playing sharply or leads.
+  const terminateWorker = () => {
+    if (workerRef.current) {
+      workerRef.current.terminate();
+      workerRef.current = null;
+    }
+    workerHandlersRef.current.clear();
+  };
+
+  const ensureWorker = () => {
+    if (workerRef.current) return workerRef.current;
+    const worker = new Worker(new URL('../engine/engine.worker.js', import.meta.url), { type: 'module' });
+    worker.onmessage = (e) => {
+      const { reqId, id, found } = e.data || {};
+      const handler = workerHandlersRef.current.get(reqId);
+      workerHandlersRef.current.delete(reqId);
+      if (handler && id === ref.current.gameId) handler(found);
+    };
+    worker.onerror = () => {
+      terminateWorker();
+    };
+    workerRef.current = worker;
+    return worker;
+  };
+
   const buildSearchOptions = (cur) => {
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
     if (!isUltra) {
@@ -107,8 +126,6 @@ export default function useMorrisGame() {
     const humanTotal = totalPieces(cur.state, cur.human);
     const engineTotal = totalPieces(cur.state, engineColor);
     const totalPiecesOnBoard = humanTotal + engineTotal;
-
-    // FIX: Escalate if opponent has more pieces, OR we are in the critical endgame (<=6 pieces), OR already escalated.
     const escalated = humanTotal > engineTotal || totalPiecesOnBoard <= 6 || cur.ultraEscalated;
 
     const profile = ULTRA_PROFILES[ultraProfileIdxRef.current] || ULTRA_PROFILES[0];
@@ -124,8 +141,8 @@ export default function useMorrisGame() {
   };
 
   const runFallback = async (gameId, opts, finishWith) => {
-    if (!tablebaseRef.current) {
-      tablebaseRef.current = await loadTablebase('/f3v3.64b');
+    if (TABLEBASE.enabled && !tablebaseRef.current) {
+      tablebaseRef.current = await loadTablebase(TABLEBASE.url);
     }
     if (ref.current.gameId !== gameId) return;
     const found = findBestMove(ref.current.state, {
@@ -133,12 +150,11 @@ export default function useMorrisGame() {
       history: repetitions.current,
       experience: experienceRef.current,
       variations: variationsRef.current,
-      tablebase: tablebaseRef.current,
+      tablebase: TABLEBASE.enabled ? tablebaseRef.current : null,
     });
     finishWith(found);
   };
 
-  // ---- engine turn -------------------------------------------------------
   const startEngine = useCallback(() => {
     const cur = ref.current;
     const gameId = cur.gameId;
@@ -161,18 +177,12 @@ export default function useMorrisGame() {
     };
 
     try {
-      stopWorker();
-      const worker = new Worker(new URL('../engine/engine.worker.js', import.meta.url), { type: 'module' });
-      workerRef.current = worker;
-      worker.onmessage = (e) => {
-        stopWorker();
-        if (e.data && e.data.id === gameId) finishWith(e.data.found);
-      };
-      worker.onerror = () => {
-        stopWorker();
-        runFallback(gameId, opts, finishWith);
-      };
+      const worker = ensureWorker();
+      const reqId = ++workerReqRef.current;
+      workerHandlersRef.current.clear();
+      workerHandlersRef.current.set(reqId, finishWith);
       worker.postMessage({
+        reqId,
         id: gameId,
         state: cur.state,
         maxNodes: opts.maxNodes,
@@ -191,13 +201,12 @@ export default function useMorrisGame() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commit]);
 
-  // ---- playing a move (human or engine) ------------------------------------
   const endGame = (result) => {
     const cur = ref.current;
     const outcome = result.winner === 0 ? 'draw' : result.winner === cur.human ? 'userWin' : 'engineWin';
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
 
-    // Never weaken Ultra after a match — keep it at peak budget while still learning positions.
+    // Adaptive play only updates non-Ultra tiers; Ultra stays at its configured floor.
     const nodes = isUltra ? Math.max(ULTRA.baseNodes, cur.nodes) : nodesAfterGame(cur.nodes, outcome);
     commit({ nodes, levelIndex: isUltra ? ULTRA.levelIndex : nearestLevelIndex(nodes) });
     saveNodes(nodes);
@@ -243,7 +252,6 @@ export default function useMorrisGame() {
     else if (s.turn !== ref.current.human) startEngine();
   };
 
-  // ---- player input -----------------------------------------------------
   const pressPoint = (i) => {
     const cur = ref.current;
     if (cur.result) {
@@ -283,7 +291,6 @@ export default function useMorrisGame() {
     });
   };
 
-  // ---- menu actions -----------------------------------------------------
   const newGame = () => {
     const cur = ref.current;
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
@@ -292,7 +299,7 @@ export default function useMorrisGame() {
       nodes = nodesAfterGame(nodes, 'abandoned');
       saveNodes(nodes);
     }
-    stopWorker();
+    workerHandlersRef.current.clear();
     clearTimers();
     repetitions.current = new Map();
     enginePositionsRef.current = [];
@@ -329,7 +336,6 @@ export default function useMorrisGame() {
     }
   };
 
-  // ---- lifecycle ----------------------------------------------------------
   useEffect(() => {
     let alive = true;
     experienceRef.current = loadExperience();
@@ -343,19 +349,18 @@ export default function useMorrisGame() {
     if (ref.current.human !== WHITE) startEngine();
     return () => {
       alive = false;
-      stopWorker();
+      terminateWorker();
       clearTimers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- derived values for the UI ---------------------------------------------
   const { state, pending, selected, human } = game;
   let board = state.board;
   if (pending) {
     board = board.slice();
     if (pending.from >= 0) board[pending.from] = EMPTY;
-    board[pending.to] = human; // preview of the move while choosing a capture
+    board[pending.to] = human;
   }
 
   let targets = [];

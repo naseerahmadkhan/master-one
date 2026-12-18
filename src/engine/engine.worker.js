@@ -1,18 +1,24 @@
-// Runs the AI search off the main UI thread so the thinking gear animates smoothly.
+/**
+ * Persistent Web Worker that runs AI searches off the main UI thread.
+ * Reused across turns to avoid worker startup and tablebase re-parsing overhead.
+ */
 import { findBestMove } from './search.js';
 import { loadTablebase } from './tablebase.js';
+import { TABLEBASE } from '../config.js';
 
 let cachedTablebasePromise = null;
 
 function ensureTablebase() {
+  if (!TABLEBASE.enabled) return Promise.resolve(null);
   if (!cachedTablebasePromise) {
-    cachedTablebasePromise = loadTablebase('/f3v3.64b');
+    cachedTablebasePromise = loadTablebase(TABLEBASE.url);
   }
   return cachedTablebasePromise;
 }
 
 self.onmessage = async (event) => {
   const {
+    reqId,
     id,
     state,
     maxNodes,
@@ -25,10 +31,12 @@ self.onmessage = async (event) => {
     expEntries,
     varEntries,
   } = event.data;
+
   const history = new Map(historyEntries || []);
   const experience = new Map(expEntries || []);
   const variations = new Map(varEntries || []);
   const tablebase = await ensureTablebase();
+
   const found = findBestMove(state, {
     maxNodes,
     maxMs,
@@ -41,5 +49,6 @@ self.onmessage = async (event) => {
     variations,
     tablebase,
   });
-  self.postMessage({ id, found });
+
+  self.postMessage({ reqId, id, found });
 };
