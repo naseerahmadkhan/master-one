@@ -157,6 +157,7 @@ export function findBestMove(state, options = {}) {
     if (totalPieces(s, s.turn) < 3) return -WIN + ply;
     if (s.quiet >= RULES.quietPliesForDraw) return 0;
 
+    // 3-vs-3 endgame tablebase (f3v3.64b) exact score lookup.
     // FIX: Always trust tablebase entry when found, without gating on tb.depth >= depth
     if (tablebase) {
       const tb = lookupTablebase(tablebase, s);
