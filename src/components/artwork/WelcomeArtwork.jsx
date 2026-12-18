@@ -2,11 +2,12 @@ import React from 'react';
 
 // Editable React/CSS recreation of APK splash screen (welcomeh.jpg).
 // Radial white-to-gray vignette with crisp monospace/OCR-A style typography.
+const currentYear = new Date().getFullYear()
 export default function WelcomeArtwork({
   title = 'Master One',
-  edition = 'for Android',
-  copyright = '(c) 2002-2012 Theo Heinze',
-  website = 'www.theinze.net',
+  edition = 'Ultra Instinct',
+  copyright = `(c) 2002-${currentYear} Naseer Khan`,
+  website = 'www.naseer.one',
   taglineLine1 = "Nine Men's Morris",
   taglineLine2 = 'for the serious player',
   features = [

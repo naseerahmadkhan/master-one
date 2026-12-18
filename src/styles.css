@@ -85,7 +85,7 @@ button {
 .welcome-title {
   margin: 0;
   font-size: clamp(38px, 9.5vw, 84px);
-  font-weight: 400;
+  font-weight: 600;
   line-height: 1.02;
   letter-spacing: 0.03em;
 }
