@@ -1,9 +1,8 @@
 // Static evaluation, from the point of view of the side to move.
-// Includes Gasser (1996) insights:
-//   - Section 4.2: instant 3-stone double-open-mill trap detection (helps 4v3/5v3 too)
-//   - Section 6.2 (Figure 14): reduce closed-mill chase bias & favor junction flexibility in opening
-// Includes Gevay & Danner (arXiv:1408.0032v3) insight:
-//   - Gentle pressure-draw bias favoring asymmetric 6+/5+ vs 3-stone states over passive draws
+// Combines:
+//   - Gasser (1996, Sec. 4.2 & Fig. 14): 3-stone traps + opening junction focus
+//   - Gevay & Danner (arXiv:1408.0032v3): conservative pressure-draw bias
+//   - Midgame killer defense/attack: live placement/midgame forks & sliding double-mill hinges
 import { MILLS, ADJACENT, JUNCTIONS, EMPTY, POINT_COUNT, other } from './board.js';
 import { isFlying } from './rules.js';
 import { EVAL } from '../config.js';
@@ -14,13 +13,16 @@ function sideFeatures(s, color) {
   const placing = s.hand[color] > 0;
   let mills = 0;
   let twos = 0;
-  let threats = 0; // two in a row whose third point one of our pieces can reach next move
-  let threatTargets = []; // distinct empty squares that immediately close a mill
-  let threatLines = []; // lines contributing to immediate threats
+  let threats = 0; // immediate mill-closing threats next move (placement or moving)
+  const threatTargets = []; // distinct empty squares that immediately close a mill
+  const threatLines = []; // lines contributing to immediate threats
+  const closedMillPieces = new Set(); // pieces currently inside a closed mill
+  const twoEmptyPoints = new Set(); // empty points that complete a 2-in-a-row line
   let junction = 0;
   let mobility = 0;
   let blocked = 0;
-  let openMills = 0; // closed mills that can be opened and closed again
+  let openMills = 0; // closed mills with at least one movable stone
+  let doubleMills = 0; // active sliding hinge: moving a closed-mill piece into a 2-in-a-row closes a new mill
 
   for (const line of MILLS) {
     let mine = 0;
@@ -35,19 +37,30 @@ function sideFeatures(s, color) {
     }
     if (mine === 3) {
       mills++;
-      if (!placing && !flying) {
+      if (!placing) {
+        let canOpen = flying;
         for (const p of line) {
-          let free = false;
-          for (const n of ADJACENT[p]) if (b[n] === EMPTY) free = true;
-          if (free) {
-            openMills++;
-            break;
+          closedMillPieces.add(p);
+          if (!canOpen) {
+            for (const n of ADJACENT[p]) {
+              if (b[n] === EMPTY) {
+                canOpen = true;
+                break;
+              }
+            }
           }
         }
+        if (canOpen) openMills++;
       }
     } else if (mine === 2 && empty === 1) {
       twos++;
-      if (!placing) {
+      twoEmptyPoints.add(emptyPoint);
+      if (placing) {
+        // In placement, any open 2-in-a-row is an immediate threat (unless blocked).
+        threats++;
+        if (!threatTargets.includes(emptyPoint)) threatTargets.push(emptyPoint);
+        threatLines.push(line);
+      } else {
         let canClose = false;
         if (flying) {
           canClose = true;
@@ -61,27 +74,39 @@ function sideFeatures(s, color) {
         }
         if (canClose) {
           threats++;
-          if (!threatTargets.includes(emptyPoint)) {
-            threatTargets.push(emptyPoint);
-          }
+          if (!threatTargets.includes(emptyPoint)) threatTargets.push(emptyPoint);
           threatLines.push(line);
         }
       }
     }
   }
+
+  // Detect live midgame sliding double-mill hinges: a piece inside a closed mill
+  // is adjacent to an empty square that completes another 2-in-a-row mill.
+  if (!placing && closedMillPieces.size > 0 && twoEmptyPoints.size > 0) {
+    for (const emptyPt of twoEmptyPoints) {
+      let hingeCount = 0;
+      for (const n of ADJACENT[emptyPt]) {
+        if (closedMillPieces.has(n)) {
+          hingeCount++;
+          break;
+        }
+      }
+      if (hingeCount > 0) doubleMills++;
+    }
+  }
+
   for (const p of JUNCTIONS) if (b[p] === color) junction++;
 
-  if (!placing) {
-    if (flying) {
-      for (let p = 0; p < POINT_COUNT; p++) if (b[p] === EMPTY) mobility++;
-    } else {
-      for (let p = 0; p < POINT_COUNT; p++) {
-        if (b[p] !== color) continue;
-        let free = 0;
-        for (const n of ADJACENT[p]) if (b[n] === EMPTY) free++;
-        mobility += free;
-        if (free === 0) blocked++;
-      }
+  if (flying) {
+    for (let p = 0; p < POINT_COUNT; p++) if (b[p] === EMPTY) mobility++;
+  } else {
+    for (let p = 0; p < POINT_COUNT; p++) {
+      if (b[p] !== color) continue;
+      let free = 0;
+      for (const n of ADJACENT[p]) if (b[n] === EMPTY) free++;
+      mobility += free;
+      if (free === 0) blocked++;
     }
   }
   return {
@@ -95,27 +120,56 @@ function sideFeatures(s, color) {
     mobility,
     blocked,
     openMills,
+    doubleMills,
     flying,
+    placing,
   };
 }
 
-// Gasser (1996, Section 4.2): detects forced 2-ply trap against a 3-stone defender
-// when attacker has two immediate open mill threats on different target squares
-// (especially disjoint lines with no stones in common), and defender can't close a mill now.
-function hasDoubleThreatTrap(attacker, defender) {
-  if (!defender.flying) return false;
-  if (attacker.threatTargets.length < 2) return false;
-  // Disjoint threat lines (no common occupied stone) cannot both be blocked or broken easily.
+function hasDisjointThreats(attacker) {
   for (let i = 0; i < attacker.threatLines.length; i++) {
     for (let j = i + 1; j < attacker.threatLines.length; j++) {
-      const a = attacker.threatLines[i];
-      const b = attacker.threatLines[j];
-      const disjoint = !a.some((p) => b.includes(p));
-      if (disjoint) return true;
+      if (!attacker.threatLines[i].some((p) => attacker.threatLines[j].includes(p))) {
+        return true;
+      }
     }
   }
-  // Even overlapping threats are deadly if the 3-stone defender cannot close a mill immediately.
-  return defender.threats === 0;
+  return false;
+}
+
+// Detects forced 2-ply fork traps in BOTH endgames (3-stone flying) AND midgame/placement:
+// 2+ distinct immediate mill-closing squares when the defender cannot counter-mill.
+function forkThreatScore(attacker, defender) {
+  if (attacker.threatTargets.length < 2) return 0;
+  const disjoint = hasDisjointThreats(attacker);
+  if (defender.flying) {
+    // Gasser (1996, Sec. 4.2): lethal trap against 3-stone defender.
+    if (disjoint) return 380;
+    if (defender.threats === 0) return 340;
+    return 0;
+  }
+  if (!attacker.placing && !defender.placing) {
+    // Midgame double-threat fork (can't block both distinct squares in one move).
+    if (disjoint) return defender.threats === 0 ? 210 : 95;
+    if (defender.threats === 0) return 140;
+    return 0;
+  }
+  // Placement double-threat fork (massive tempo loss if opponent isn't already threatening a mill).
+  if (defender.threats === 0) return disjoint ? 115 : 80;
+  return 0;
+}
+
+// Conservative pressure-draw tie-breaker inspired by Gevay & Danner's stone-difference
+// heuristic (e.g. steering toward 6 vs 3 pressure subspaces). Kept well below material (100)
+// and tactical traps so it never overrides concrete tactics.
+function pressureDrawBias(attacker, defender) {
+  if (!defender.flying) return 0;
+  let bonus = 0;
+  if (attacker.material >= 6) bonus = 16;
+  else if (attacker.material === 5) bonus = 10;
+  else if (attacker.material === 4) bonus = 4;
+  if (bonus > 0 && defender.threats === 0) bonus += 4;
+  return bonus;
 }
 
 export function evaluate(s, weights = EVAL) {
@@ -127,21 +181,35 @@ export function evaluate(s, weights = EVAL) {
   const opening = s.hand[1] > 0 || s.hand[2] > 0;
   const millWeight = opening ? weights.closedMill * 0.45 : weights.closedMill;
   const junctionWeight = opening ? weights.junction * 1.8 : weights.junction;
+  const threatWeight = opening ? weights.threat * 0.55 : weights.threat;
+  const mobWeight = opening ? weights.mobility * 0.5 : weights.mobility;
+  const blkWeight = opening ? weights.blocked * 0.7 : weights.blocked * 1.4;
 
   let score =
     weights.material * (me.material - opp.material) +
     millWeight * (me.mills - opp.mills) +
     weights.twoInRow * (me.twos - opp.twos) +
-    weights.threat * (me.threats - opp.threats) +
-    weights.mobility * (me.mobility - opp.mobility) +
-    weights.blocked * (opp.blocked - me.blocked) +
+    threatWeight * (me.threats - opp.threats) +
+    mobWeight * (me.mobility - opp.mobility) +
+    blkWeight * (opp.blocked - me.blocked) +
     weights.openMill * (me.openMills - opp.openMills) +
     junctionWeight * (me.junction - opp.junction);
 
-  if (hasDoubleThreatTrap(opp, me) && me.threats === 0) {
-    score -= 420;
-  } else if (hasDoubleThreatTrap(me, opp) && opp.threats === 0) {
-    score += 360;
+  // Midgame sliding double-mill hinge: devastating if left unchecked (kills a stone every turn).
+  if (!opening) {
+    score += 185 * (me.doubleMills - opp.doubleMills);
+  }
+
+  // Fork / double-threat traps across placement, midgame, and 3-stone endgame.
+  const oppFork = forkThreatScore(opp, me);
+  const myFork = forkThreatScore(me, opp);
+  if (oppFork > 0 && me.threats === 0) {
+    // Slightly heavier penalty for walking into an opponent's trap than reward for chasing one.
+    score -= oppFork + 40;
+  } else if (myFork > 0 && opp.threats === 0) {
+    score += myFork;
+  } else {
+    score += (myFork - oppFork) * 0.65;
   }
 
   if (!opening) {
@@ -149,17 +217,4 @@ export function evaluate(s, weights = EVAL) {
   }
 
   return score;
-}
-
-// Conservative pressure-draw tie-breaker inspired by Gevay & Danner's stone-difference
-// heuristic (e.g. steering toward 6 vs 3 pressure subspaces). Kept well below material (100)
-// and double-threat traps (360/420) so it never overrides concrete tactics.
-function pressureDrawBias(attacker, defender) {
-  if (!defender.flying) return 0;
-  let bonus = 0;
-  if (attacker.material >= 6) bonus = 16;
-  else if (attacker.material === 5) bonus = 10;
-  else if (attacker.material === 4) bonus = 4;
-  if (bonus > 0 && defender.threats === 0) bonus += 4;
-  return bonus;
 }
