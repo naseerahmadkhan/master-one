@@ -1,10 +1,10 @@
 // Negamax alpha-beta search (principal variation search) with iterative deepening,
-// 16-way symmetry-normalized transposition table & exp/var learning (Gasser 1996),
+// 32-way symmetry-normalized transposition table & exp/var learning (Gasser 1996 + color-swap),
 // killer/history move ordering, repetition awareness, 3-vs-3 endgame tablebase (f3v3.64b),
 // optional Ultra capture extension & strategy weights, and a node + time budget.
 import { legalMoves, applyMove, undoMove, cloneState, totalPieces, positionKey, canonicalPosition, sameMove } from './rules.js';
 import { evaluate } from './evaluate.js';
-import { MILLS_BY_POINT, SYMMETRIES, INV_SYMMETRIES, other } from './board.js';
+import { MILLS_BY_POINT, SYMMETRIES, INV_SYMMETRIES, JUNCTIONS, other } from './board.js';
 import { lookupTablebase } from './tablebase.js';
 import { EVAL, SEARCH, RULES, ULTRA } from '../config.js';
 
@@ -58,7 +58,7 @@ export function findBestMove(state, options = {}) {
   let limit = maxNodes;
   let canAbort = false;
 
-  // Learned variation bias looked up via 16-way canonical symmetry key.
+  // Learned variation bias looked up via 32-way canonical symmetry key (spatial + color-swap).
   function variationBiasForCurrent() {
     if (!variations || variations.size === 0) return 0;
     const entry = variations.get(canonicalPosition(s).key);
@@ -79,8 +79,12 @@ export function findBestMove(state, options = {}) {
     const opp = other(s.turn);
     for (const m of moves) {
       let score = history[(m.from + 1) * 24 + m.to];
-      if (m.remove >= 0) score += 5000;
-      else if (blocksOpponent(m.to, opp)) score += 2500;
+      if (m.remove >= 0) {
+        // Prioritize captures that shatter opponent threats or remove central junction stones.
+        score += 5000;
+        if (blocksOpponent(m.remove, opp)) score += 1200;
+        if (JUNCTIONS.includes(m.remove)) score += 450;
+      } else if (blocksOpponent(m.to, opp)) score += 2500;
       if (sameMove(m, k[0])) score += 900;
       else if (sameMove(m, k[1])) score += 800;
       if (sameMove(m, ttMove)) score += 100000;
@@ -122,7 +126,7 @@ export function findBestMove(state, options = {}) {
       }
     }
 
-    // 16-way symmetry-normalized key for TT + learned experience table.
+    // 32-way symmetry-normalized key (spatial + color-swap) for TT + learned experience table.
     const useExp = experience && experience.size > 0 && (!ultra || evalWeights === EVAL);
     const canon = depth >= 2 || (useExp && depth <= 0) ? canonicalPosition(s) : null;
     if (useExp && canon !== null) {
@@ -158,7 +162,7 @@ export function findBestMove(state, options = {}) {
     let bestMove = null;
     let first = true;
     for (const m of moves) {
-      const extend = ultra && extLeft > 0 && m.remove >= 0 && depth === 1 ? 1 : 0;
+      const extend = ultra && extLeft > 0 && m.remove >= 0 && depth === 1 && ply <= 6 ? 1 : 0;
       const nextDepth = depth - 1 + extend;
       const nextExt = extLeft - extend;
 

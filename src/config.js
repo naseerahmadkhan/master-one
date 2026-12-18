@@ -56,19 +56,22 @@ export const EVAL = {
 // escalates thinking depth / locks out variety mid-game if the human plays sharply.
 export const ULTRA = {
   levelIndex: 3,
-  baseNodes: 600000,
-  escalatedNodes: 1500000,
+  baseNodes: 750000,
+  escalatedNodes: 1800000,
   baseMs: 9000,
   escalatedMs: 12000,
-  baseVarietyMargin: 3,
-  maxExtensionPlies: 2, // extra capture/mill tactical depth
+  baseVarietyMargin: 2, // dynamic variety without ever dropping below top-tier strength
+  maxExtensionPlies: 0, // disabled: Node tournaments proved extensions starved full-width depth
 };
 
+// All Ultra profiles share a strong attacker baseline (high material + threat weight)
+// so every game stays dynamic yet relentlessly hunts early safe captures.
+const ULTRA_BASE = { ...EVAL, material: 112, threat: 36, openMill: 24, blocked: 11 };
 export const ULTRA_PROFILES = [
-  { key: 'junction', label: 'Junction Control', weights: { ...EVAL, junction: 9, openMill: 24, mobility: 7 } },
-  { key: 'squeeze', label: 'Mobility Squeeze', weights: { ...EVAL, mobility: 10, blocked: 14, threat: 34 } },
-  { key: 'builder', label: 'Double-Mill Builder', weights: { ...EVAL, twoInRow: 17, closedMill: 22, openMill: 26 } },
-  { key: 'hunter', label: 'Tactical Hunter', weights: { ...EVAL, threat: 40, twoInRow: 15, blocked: 11 } },
+  { key: 'hunter', label: 'Apex Hunter', weights: { ...ULTRA_BASE, threat: 42, twoInRow: 16, closedMill: 22 } },
+  { key: 'junction', label: 'Junction Striker', weights: { ...ULTRA_BASE, junction: 9, openMill: 26, mobility: 8 } },
+  { key: 'squeeze', label: 'Mobility Squeeze', weights: { ...ULTRA_BASE, mobility: 10, blocked: 15, threat: 38 } },
+  { key: 'builder', label: 'Double-Mill Builder', weights: { ...ULTRA_BASE, twoInRow: 17, closedMill: 23, openMill: 28 } },
 ];
 
 export const STORAGE_KEYS = {

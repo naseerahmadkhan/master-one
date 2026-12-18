@@ -2,6 +2,8 @@
 // Includes Gasser (1996) insights:
 //   - Section 4.2: instant 3-stone double-open-mill trap detection (helps 4v3/5v3 too)
 //   - Section 6.2 (Figure 14): reduce closed-mill chase bias & favor junction flexibility in opening
+// Includes Gevay & Danner (arXiv:1408.0032v3) insight:
+//   - Gentle pressure-draw bias favoring asymmetric 6+/5+ vs 3-stone states over passive draws
 import { MILLS, ADJACENT, JUNCTIONS, EMPTY, POINT_COUNT, other } from './board.js';
 import { isFlying } from './rules.js';
 import { EVAL } from '../config.js';
@@ -142,5 +144,22 @@ export function evaluate(s, weights = EVAL) {
     score += 360;
   }
 
+  if (!opening) {
+    score += pressureDrawBias(me, opp) - pressureDrawBias(opp, me);
+  }
+
   return score;
+}
+
+// Conservative pressure-draw tie-breaker inspired by Gevay & Danner's stone-difference
+// heuristic (e.g. steering toward 6 vs 3 pressure subspaces). Kept well below material (100)
+// and double-threat traps (360/420) so it never overrides concrete tactics.
+function pressureDrawBias(attacker, defender) {
+  if (!defender.flying) return 0;
+  let bonus = 0;
+  if (attacker.material >= 6) bonus = 16;
+  else if (attacker.material === 5) bonus = 10;
+  else if (attacker.material === 4) bonus = 4;
+  if (bonus > 0 && defender.threats === 0) bonus += 4;
+  return bonus;
 }

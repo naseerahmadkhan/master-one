@@ -32,22 +32,34 @@ export function positionKey(s) {
   return s.board.join('') + s.turn + s.hand[1] + s.hand[2];
 }
 
-// Symmetry-normalized canonical key (Gasser 1996, 16-fold reduction).
-// One cached TT entry or learned exp/var entry covers all 16 rotated/mirrored/ring-swapped boards.
+// Symmetry-normalized canonical key (up to 32-fold reduction):
+// combines Gasser's (1996) 16 board symmetries with Gevay & Danner's (arXiv:1408.0032v3)
+// 2x color-swap symmetry by always normalizing the side to move as WHITE (1).
+// Negamax scores and move indices remain directly reusable across both colors.
 export function canonicalPosition(s) {
   const b = s.board;
+  const swapColors = s.turn !== WHITE;
+  const myHand = swapColors ? s.hand[2] : s.hand[1];
+  const oppHand = swapColors ? s.hand[1] : s.hand[2];
   let bestKey = null;
   let bestSym = 0;
   for (let sym = 0; sym < SYMMETRIES.length; sym++) {
     const perm = SYMMETRIES[sym];
     let str = '';
-    for (let i = 0; i < POINT_COUNT; i++) str += b[perm[i]];
+    if (swapColors) {
+      for (let i = 0; i < POINT_COUNT; i++) {
+        const c = b[perm[i]];
+        str += c === 0 ? 0 : 3 - c;
+      }
+    } else {
+      for (let i = 0; i < POINT_COUNT; i++) str += b[perm[i]];
+    }
     if (bestKey === null || str < bestKey) {
       bestKey = str;
       bestSym = sym;
     }
   }
-  return { key: bestKey + s.turn + s.hand[1] + s.hand[2], sym: bestSym };
+  return { key: bestKey + myHand + oppHand, sym: bestSym, swapped: swapColors };
 }
 
 export const canonicalPositionKey = (s) => canonicalPosition(s).key;
