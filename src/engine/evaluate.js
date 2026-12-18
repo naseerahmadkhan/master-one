@@ -198,11 +198,16 @@ export function evaluate(s, weights = EVAL) {
   const mobWeight = opening ? weights.mobility * 0.5 : weights.mobility;
   const blkWeight = opening ? weights.blocked * 0.7 : weights.blocked * 1.4;
 
+  // FIX: Add endgame threat multiplier (2.5x when total pieces <= 6)
+  const totalOnBoard = me.material + opp.material;
+  const isEndgame = totalOnBoard <= 6;
+  const endgameThreatMultiplier = isEndgame ? 2.5 : 1.0;
+
   let score =
     weights.material * (me.material - opp.material) +
     millWeight * (me.mills - opp.mills) +
     weights.twoInRow * (me.twos - opp.twos) +
-    threatWeight * (me.threats - opp.threats) +
+    (threatWeight * endgameThreatMultiplier) * (me.threats - opp.threats) +
     mobWeight * (me.mobility - opp.mobility) +
     blkWeight * (opp.blocked - me.blocked) +
     weights.openMill * (me.openMills - opp.openMills) +

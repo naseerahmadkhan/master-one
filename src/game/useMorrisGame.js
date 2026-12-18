@@ -106,8 +106,10 @@ export default function useMorrisGame() {
     const engineColor = other(cur.human);
     const humanTotal = totalPieces(cur.state, cur.human);
     const engineTotal = totalPieces(cur.state, engineColor);
-    const escalated =
-      humanTotal > engineTotal || cur.humanCaptures >= 2 || cur.ultraEscalated;
+    const totalPiecesOnBoard = humanTotal + engineTotal;
+
+    // FIX: Escalate if opponent has more pieces, OR we are in the critical endgame (<=6 pieces), OR already escalated.
+    const escalated = humanTotal > engineTotal || totalPiecesOnBoard <= 6 || cur.ultraEscalated;
 
     const profile = ULTRA_PROFILES[ultraProfileIdxRef.current] || ULTRA_PROFILES[0];
     return {

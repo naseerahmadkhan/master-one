@@ -99,10 +99,22 @@ export function findBestMove(state, options = {}) {
     for (const m of moves) {
       let score = history[(m.from + 1) * 24 + m.to];
       if (m.remove >= 0) {
-        // Prioritize captures that shatter opponent threats or remove central junction stones.
-        score += 5000;
-        if (blocksOpponent(m.remove, opp)) score += 1200;
-        if (JUNCTIONS.includes(m.remove)) score += 450;
+        score += 5000; // Base capture value
+
+        // FIX: Explicitly check if this capture breaks an opponent's active 2-in-a-row threat
+        let breaksThreat = false;
+        for (const line of MILLS_BY_POINT[m.remove]) {
+          let oppCount = 0;
+          for (const p of line) {
+            if (s.board[p] === opp) oppCount++;
+          }
+          if (oppCount === 2) {
+            breaksThreat = true;
+            break;
+          }
+        }
+        if (breaksThreat) score += 1500;
+        if (JUNCTIONS.includes(m.remove)) score += 600;
       } else if (blocksOpponent(m.to, opp)) {
         score += 2500;
       } else if (isFlyingNow) {
@@ -119,7 +131,8 @@ export function findBestMove(state, options = {}) {
   }
 
   function negamax(depth, alpha, beta, ply, extLeft) {
-    if (repetition && s.quiet >= 4) {
+    // FIX: Check repetition unconditionally, not gated by s.quiet >= 4
+    if (repetition) {
       const key = positionKey(s);
       if (path.has(key) || (gameHistory.get(key) || 0) >= 2) {
         nodes++;
@@ -138,15 +151,16 @@ export function findBestMove(state, options = {}) {
   function search(depth, alpha, beta, ply, extLeft) {
     nodes++;
     if (canAbort && nodes > limit) throw ABORT;
-    if (canAbort && (nodes & 511) === 0 && Date.now() - startTime > maxMs) throw ABORT;
+    // FIX: Check time limit twice as often (every 128 nodes) to avoid ANR overshoot on mobile
+    if (canAbort && (nodes & 127) === 0 && Date.now() - startTime > maxMs) throw ABORT;
 
     if (totalPieces(s, s.turn) < 3) return -WIN + ply;
     if (s.quiet >= RULES.quietPliesForDraw) return 0;
 
-    // 3-vs-3 endgame tablebase (f3v3.64b) exact score lookup.
+    // FIX: Always trust tablebase entry when found, without gating on tb.depth >= depth
     if (tablebase) {
       const tb = lookupTablebase(tablebase, s);
-      if (tb && tb.depth >= depth) {
+      if (tb) {
         return tb.score;
       }
     }
