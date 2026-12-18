@@ -1,7 +1,7 @@
 import React from 'react';
-import welcomeImg from '../assets/welcomeh.jpg';
+import WelcomeArtwork from '../components/artwork/WelcomeArtwork.jsx';
 
-// Matches APK res/layout/main.xml: full-screen welcomeh.jpg, tap/click anywhere to start.
+// Editable React/CSS version of APK splash screen (welcomeh.jpg), click/tap anywhere to start.
 export default function SplashScreen({ onStart, leaving }) {
   return (
     <button
@@ -10,7 +10,7 @@ export default function SplashScreen({ onStart, leaving }) {
       onClick={onStart}
       aria-label="Start Master One"
     >
-      <img src={welcomeImg} alt="Master One for Android" className="splash-img" draggable="false" />
+      <WelcomeArtwork />
     </button>
   );
 }

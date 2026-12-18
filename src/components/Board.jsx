@@ -1,19 +1,16 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { POINT_POSITIONS, WHITE, EMPTY } from '../engine/board.js';
-import boardImg from '../assets/brettsw.jpg';
-import whitePieceImg from '../assets/weiss.png';
-import blackPieceImg from '../assets/schwarz.png';
+import BoardArtwork from './artwork/BoardArtwork.jsx';
+import { StonePieceDefs, StonePieceGroup } from './artwork/StonePiece.jsx';
 
 const V = 100; // SVG coordinate space
-const PIECE_SIZE = 15.6; // image box size so the glossy bead core (~60%) sits cleanly on lines
-const BEAD_CX = 0.481; // measured solid center X inside weiss.png / schwarz.png
-const BEAD_CY = 0.476; // measured solid center Y inside weiss.png / schwarz.png
+const PIECE_R = 4.6; // visible stone radius matching weiss.png / schwarz.png scale on brettsw.jpg
 const MOVE_MS = 550;
 const FADE_OUT_MS = 800;
 const P = POINT_POSITIONS.map((p) => ({ x: p.x * V, y: p.y * V }));
 
-function pieceSrc(color) {
-  return color === WHITE ? whitePieceImg : blackPieceImg;
+function pieceColorName(color) {
+  return color === WHITE ? 'white' : 'black';
 }
 
 function easeInOut(t) {
@@ -61,7 +58,6 @@ export default function Board({ board, selected, targets, removable, lastMove, m
     const a = P[fromIdx];
     const b = P[toIdx];
 
-    // Mount the flying piece at the exact start position before paint.
     setFly({ color, from: fromIdx, to: toIdx, moveId });
 
     const start = performance.now();
@@ -70,11 +66,10 @@ export default function Board({ board, selected, targets, removable, lastMove, m
     const tick = (now) => {
       const p = Math.min(1, (now - start) / ms);
       const e = easeInOut(p);
-      const x = a.x + (b.x - a.x) * e - PIECE_SIZE * BEAD_CX;
-      const y = a.y + (b.y - a.y) * e - PIECE_SIZE * BEAD_CY;
+      const x = a.x + (b.x - a.x) * e;
+      const y = a.y + (b.y - a.y) * e;
       if (flyElRef.current) {
-        flyElRef.current.setAttribute('x', String(x));
-        flyElRef.current.setAttribute('y', String(y));
+        flyElRef.current.setAttribute('transform', `translate(${x}, ${y})`);
       }
       if (p < 1) {
         raf = requestAnimationFrame(tick);
@@ -102,22 +97,21 @@ export default function Board({ board, selected, targets, removable, lastMove, m
   return (
     <div className="board-frame">
       <svg className="board" viewBox={`0 0 ${V} ${V}`} role="group" aria-label="Game board">
-        <image href={boardImg} x="0" y="0" width={V} height={V} preserveAspectRatio="xMidYMid meet" />
+        <StonePieceDefs idPrefix="board-stone" />
+        <BoardArtwork viewBoxSize={V} />
 
         {board.map((color, i) => {
           if (color === EMPTY) return null;
-          // Keep the destination node mounted (opacity 0 while sliding) so switching off `fly`
-          // doesn't re-create the <image> element or trigger a decode flash.
           const isHidden = i === hiddenDest;
           const isPlaced = !isHidden && lastMove && lastMove.from < 0 && lastMove.to === i;
           return (
-            <image
+            <StonePieceGroup
               key={'piece' + i}
-              href={pieceSrc(color)}
-              x={P[i].x - PIECE_SIZE * BEAD_CX}
-              y={P[i].y - PIECE_SIZE * BEAD_CY}
-              width={PIECE_SIZE}
-              height={PIECE_SIZE}
+              idPrefix="board-stone"
+              color={pieceColorName(color)}
+              cx={P[i].x}
+              cy={P[i].y}
+              r={PIECE_R}
               opacity={isHidden ? 0 : 1}
               className={'piece-img' + (isPlaced ? ' piece-new' : '')}
             />
@@ -125,32 +119,32 @@ export default function Board({ board, selected, targets, removable, lastMove, m
         })}
 
         {ghost && (
-          <image
-            href={pieceSrc(ghost.color)}
-            x={P[ghost.i].x - PIECE_SIZE * BEAD_CX}
-            y={P[ghost.i].y - PIECE_SIZE * BEAD_CY}
-            width={PIECE_SIZE}
-            height={PIECE_SIZE}
+          <StonePieceGroup
+            idPrefix="board-stone"
+            color={pieceColorName(ghost.color)}
+            cx={P[ghost.i].x}
+            cy={P[ghost.i].y}
+            r={PIECE_R}
             className="piece-img piece-out"
           />
         )}
 
         {fly && (
-          <image
-            ref={flyElRef}
-            href={pieceSrc(fly.color)}
-            x={P[fly.from].x - PIECE_SIZE * BEAD_CX}
-            y={P[fly.from].y - PIECE_SIZE * BEAD_CY}
-            width={PIECE_SIZE}
-            height={PIECE_SIZE}
+          <StonePieceGroup
+            groupRef={flyElRef}
+            idPrefix="board-stone"
+            color={pieceColorName(fly.color)}
+            cx={P[fly.from].x}
+            cy={P[fly.from].y}
+            r={PIECE_R}
             className="piece-img"
           />
         )}
 
         {P.map((p, i) => (
           <g key={'hit' + i}>
-            {selected === i && <circle cx={p.x} cy={p.y} r={5.4} className="ring ring-selected" />}
-            {removable.includes(i) && <circle cx={p.x} cy={p.y} r={5.4} className="ring ring-remove" />}
+            {selected === i && <circle cx={p.x} cy={p.y} r={5.5} className="ring ring-selected" />}
+            {removable.includes(i) && <circle cx={p.x} cy={p.y} r={5.5} className="ring ring-remove" />}
             {targets.includes(i) && <circle cx={p.x} cy={p.y} r={1.8} className="target" />}
             <circle
               cx={p.x}

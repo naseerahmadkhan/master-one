@@ -1,15 +1,7 @@
 import React from 'react';
-import gearImg from '../assets/zahnrad.png';
+import GearIcon from './artwork/GearIcon.jsx';
 
-// Matches APK game.xml thinkingGearView (60dp x 60dp zahnrad.png) with res/anim/rotation.xml (5000ms linear infinite).
+// Editable SVG version of APK thinkingGearView (zahnrad.png), spinning 360deg over 5000ms.
 export default function ThinkingGear({ active }) {
-  return (
-    <img
-      src={gearImg}
-      alt=""
-      aria-hidden="true"
-      draggable="false"
-      className={'gear' + (active ? ' gear-on' : '')}
-    />
-  );
+  return <GearIcon size={56} className={'gear' + (active ? ' gear-on' : '')} />;
 }

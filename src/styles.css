@@ -1,5 +1,15 @@
+@font-face {
+  font-family: 'MasterOneOCR';
+  src: url('./assets/fonts/OCRAEXT.TTF') format('truetype'); /* use format('woff2') if .woff2 */
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
-  --bg-fallback: #c8c8c8;
+  --bg-tl: #aaaaaa;
+  --bg-mid: #bcbcbc;
+  --bg-br: #d2d0d3;
   --ink: #111111;
   --btn-top: #f2f2f2;
   --btn-bottom: #cfcfcf;
@@ -13,6 +23,7 @@
   --dialog-text: #f3f3f3;
   --dialog-muted: #bdbdbd;
   --font: 'Droid Sans', Roboto, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-ocr: 'MasterOneOCR', 'OCR A Extended', 'OCR A', 'Share Tech Mono', monospace;
 }
 
 * {
@@ -25,7 +36,7 @@ html, body, #root {
 }
 
 body {
-  background: var(--bg-fallback) url('./assets/brettleer.jpg') center / cover no-repeat fixed;
+  background: linear-gradient(135deg, var(--bg-tl) 0%, var(--bg-mid) 50%, var(--bg-br) 100%) fixed;
   color: var(--ink);
   font-family: var(--font);
   user-select: none;
@@ -38,27 +49,77 @@ button {
   cursor: pointer;
 }
 
-/* ===== Splash screen (res/layout/main.xml -> welcomeh.jpg) ===== */
+/* ===== Splash screen (editable recreation of welcomeh.jpg) ===== */
 .splash {
   width: 100%;
   height: 100%;
   padding: 0;
   border: 0;
-  background: #e6e6e6 url('./assets/brettleer.jpg') center / cover no-repeat;
+  background: radial-gradient(ellipse at center, #fefefe 0%, #f2f2f2 46%, #b8b8b8 78%, #606060 100%);
   display: flex;
   align-items: center;
   justify-content: center;
   overflow: hidden;
 }
 
-.splash-img {
+.welcome-card {
   width: 100%;
   height: 100%;
-  object-fit: contain;
-  display: block;
+  padding: clamp(24px, 6vh, 52px) clamp(18px, 5vw, 48px);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: space-between;
+  font-family: var(--font-ocr);
+  color: #090909;
+  text-align: center;
 }
 
-/* ===== Game screen (res/layout/game.xml -> brettleer.jpg + 3 columns) ===== */
+.welcome-header {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin-top: clamp(0px, 2vh, 18px);
+}
+
+.welcome-title {
+  margin: 0;
+  font-size: clamp(38px, 9.5vw, 84px);
+  font-weight: 400;
+  line-height: 1.02;
+  letter-spacing: 0.03em;
+}
+
+.welcome-edition {
+  margin-top: clamp(2px, 0.8vh, 8px);
+  align-self: flex-end;
+  padding-right: clamp(0px, 2vw, 18px);
+  font-size: clamp(16px, 3vw, 28px);
+  letter-spacing: 0.04em;
+}
+
+.welcome-copy {
+  font-size: clamp(15px, 2.7vw, 27px);
+  line-height: 1.38;
+  letter-spacing: 0.02em;
+}
+
+.welcome-tagline {
+  font-size: clamp(16px, 2.9vw, 28px);
+  line-height: 1.36;
+  letter-spacing: 0.02em;
+}
+
+.welcome-features {
+  list-style: none;
+  margin: 0 0 clamp(0px, 2vh, 12px);
+  padding: 0;
+  font-size: clamp(14px, 2.5vw, 25px);
+  line-height: 1.35;
+  letter-spacing: 0.02em;
+}
+
+/* ===== Game screen (editable gradient replacing brettleer.jpg + 3 columns) ===== */
 .game {
   height: 100%;
   width: 100%;
@@ -68,7 +129,7 @@ button {
   justify-content: center;
   gap: 12px;
   padding: 12px;
-  background: url('./assets/brettleer.jpg') center / 100% 100% no-repeat;
+  background: linear-gradient(135deg, var(--bg-tl) 0%, var(--bg-mid) 50%, var(--bg-br) 100%);
 }
 
 .side {
@@ -174,7 +235,6 @@ button {
   height: 56px;
   margin: 6px;
   opacity: 0.28;
-  object-fit: contain;
   display: block;
   transition: opacity 250ms ease;
 }
@@ -202,16 +262,15 @@ button {
 .counter-img {
   width: 100%;
   height: 100%;
-  object-fit: contain;
   display: block;
 }
 
 .counter-count {
   position: absolute;
-  left: 48.1%;
-  top: 47.6%;
+  left: 50%;
+  top: 44%;
   transform: translate(-50%, -50%);
-  font-size: 26px;
+  font-size: 25px;
   font-weight: 700;
   line-height: 1;
   pointer-events: none;
@@ -223,7 +282,7 @@ button {
 
 .counter-light {
   color: #ffffff;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.7);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.75);
 }
 
 /* ===== Right panel: classic Android-style stacked buttons ===== */
