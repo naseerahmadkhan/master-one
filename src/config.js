@@ -25,10 +25,12 @@ export const RATING = { base: 400, perDecade: 300 };
  * silently auto-promoted into Ultra (which must be selected explicitly).
  */
 export const ADAPT = {
-  userWin: 1.25,
-  engineWin: 0.85,
+  userWin: 1.6, // budget multiplier after a player win (measured: x1.25 was imperceptible)
+  engineWin: 0.65, // ...and after an engine win
   draw: 1.0,
   abandoned: 0.97,
+  streakBoost: 0.5, // each extra win/loss in a row raises the step's exponent by this much
+  maxStreakBoosts: 3, // the boost stops growing after this many extra games
   min: 10,
   max: 200000,
 };
@@ -39,6 +41,7 @@ export const SEARCH = {
   varietyMargin: 2, // only moves within this many points of best (100 = one piece) may vary
   maxMs: 5000, // hard time cap per move (safety on slower devices)
   maxTtSize: 400000, // persistent transposition table capacity with depth-preferred replacement
+  lateMoveReductions: false, // LMR measured as no stronger at equal nodes but made scores table-dependent
   maxQuiescePlies: 2, // capped capture-only quiescence depth at horizon
   timeCheckMask: 255, // check clock every 256 nodes (nodes & 255 === 0)
 };

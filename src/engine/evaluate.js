@@ -22,8 +22,11 @@ function sideFeatures(s, color) {
   let mills = 0;
   let twos = 0;
   let threats = 0;
+  // Empty points where this side could complete a mill next turn, and for each such point
+  // EVERY line that would be completed there. Keeping all lines (not just the first found)
+  // makes the fork test independent of the order in which MILLS is scanned.
   const threatTargets = [];
-  const threatLines = [];
+  const threatLines = []; // threatLines[i] = lines completed at threatTargets[i]
   const closedMillPieces = new Set();
   const twoEmptyPoints = new Set();
   let junction = 0;
@@ -32,6 +35,16 @@ function sideFeatures(s, color) {
   let openMills = 0;
   let lockedMills = 0;
   let doubleMills = 0;
+
+  const recordThreat = (point, line) => {
+    const i = threatTargets.indexOf(point);
+    if (i < 0) {
+      threatTargets.push(point);
+      threatLines.push([line]);
+    } else {
+      threatLines[i].push(line);
+    }
+  };
 
   for (const line of MILLS) {
     let mine = 0;
@@ -68,8 +81,7 @@ function sideFeatures(s, color) {
       twoEmptyPoints.add(emptyPoint);
       if (placing) {
         threats++;
-        if (!threatTargets.includes(emptyPoint)) threatTargets.push(emptyPoint);
-        threatLines.push(line);
+        recordThreat(emptyPoint, line);
       } else {
         let canClose = flying;
         if (!canClose) {
@@ -82,8 +94,7 @@ function sideFeatures(s, color) {
         }
         if (canClose) {
           threats++;
-          if (!threatTargets.includes(emptyPoint)) threatTargets.push(emptyPoint);
-          threatLines.push(line);
+          recordThreat(emptyPoint, line);
         }
       }
     }
@@ -142,11 +153,18 @@ function sideFeatures(s, color) {
   };
 }
 
+/**
+ * True when the attacker has two DIFFERENT target points whose completing lines share no
+ * point, so one defensive move cannot stop both. Every line at each target is tried.
+ */
 function hasDisjointThreats(attacker) {
-  for (let i = 0; i < attacker.threatLines.length; i++) {
-    for (let j = i + 1; j < attacker.threatLines.length; j++) {
-      if (!attacker.threatLines[i].some((p) => attacker.threatLines[j].includes(p))) {
-        return true;
+  const groups = attacker.threatLines;
+  for (let i = 0; i < groups.length; i++) {
+    for (let j = i + 1; j < groups.length; j++) {
+      for (const a of groups[i]) {
+        for (const b of groups[j]) {
+          if (!a.some((p) => b.includes(p))) return true;
+        }
       }
     }
   }

@@ -8,7 +8,9 @@ import { findBestMove } from '../src/engine/search.js';
 import { nearestLevelIndex, clampNodes } from '../src/engine/rating.js';
 import { SYMMETRIES, WHITE, BLACK, EMPTY, POINT_COUNT } from '../src/engine/board.js';
 import { parseTablebase, lookupTablebase } from '../src/engine/tablebase.js';
-import { EVAL, ULTRA, ULTRA_PROFILES, TABLEBASE } from '../src/config.js';
+import { ULTRA, ULTRA_PROFILES, TABLEBASE, SEARCH, EVAL } from '../src/config.js';
+import { nextStreak, nodesAfterGame } from '../src/engine/rating.js';
+import { getResult, totalPieces, cloneState, syncMasks } from '../src/engine/rules.js';
 
 function swapColors(s) {
   return {
@@ -130,31 +132,93 @@ for (const m of legalMoves(sB)) {
   assert.equal(sB.bMask, 0, 'bMask mismatch after undoMove');
 }
 
-
-// 9. Exact 16-way spatial symmetry check across 2,000 random sliding positions.
-let rng = 0xdeadbeef;
-const nextR = () => ((rng = (rng * 1664525 + 1013904223) >>> 0) / 4294967296);
-for (let i = 0; i < 2000; i++) {
-  const st = createState();
-  st.hand = [0, 0, 0];
-  const nw = 4 + Math.floor(nextR() * 4);
-  const nb = 4 + Math.floor(nextR() * 4);
-  st.onBoard = [0, nw, nb];
-  st.turn = i % 2 === 0 ? WHITE : BLACK;
-  const pts = [];
-  while (pts.length < nw + nb) {
-    const p = Math.floor(nextR() * 24);
-    if (!pts.includes(p)) pts.push(p);
+// 9. Evaluation is symmetric on RANDOM positions (regression: fork test used to depend on MILLS scan order).
+{
+  let seed = 12345;
+  const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  let checked = 0;
+  for (let game = 0; game < 120; game++) {
+    const g = createState();
+    for (let ply = 0; ply < 80 && !getResult(g).over; ply++) {
+      const mv = legalMoves(g);
+      applyMove(g, mv[Math.floor(rand() * mv.length)]);
+      if (ply % 3 || totalPieces(g, WHITE) < 3 || totalPieces(g, BLACK) < 3) continue;
+      const base = evaluate(g, EVAL);
+      for (let swap = 0; swap < 2; swap++) {
+        for (let sym = 0; sym < SYMMETRIES.length; sym++) {
+          assert.equal(evaluate(applySym(g, sym, Boolean(swap)), EVAL), base, `random eval asymmetry swap=${swap} sym=${sym}`);
+          checked++;
+        }
+      }
+    }
   }
-  for (let j = 0; j < nw; j++) st.board[pts[j]] = WHITE;
-  for (let j = nw; j < nw + nb; j++) st.board[pts[j]] = BLACK;
-  const bSc = evaluate(st, EVAL);
-  for (let sym = 1; sym < SYMMETRIES.length; sym++) {
-    const perm = SYMMETRIES[sym];
-    const b2 = new Array(POINT_COUNT).fill(EMPTY);
-    for (let k = 0; k < POINT_COUNT; k++) b2[perm[k]] = st.board[k];
-    assert.equal(evaluate({ ...st, board: b2 }, EVAL), bSc, `eval asymmetry on sample ${i} sym ${sym}`);
+  assert.ok(checked > 5000, 'symmetry sweep should cover thousands of positions');
+}
+
+// 10. Tablebase is internally consistent: win in n -> some move reaches loss in n-1, loss in n -> every move
+//     reaches a win and the best defence lasts n-1, draw -> no move loses and none wins.
+{
+  const dtmOf = (st) => lookupTablebase(tb, st).dtm;
+  let seed = 99;
+  const rand = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+  let checked = 0;
+  while (checked < 400) {
+    const st = createState();
+    st.hand = [0, 0, 0];
+    st.onBoard = [0, 3, 3];
+    st.turn = WHITE;
+    const pts = [...Array(24).keys()].sort(() => rand() - 0.5).slice(0, 6);
+    pts.forEach((p, i) => (st.board[p] = i < 3 ? WHITE : BLACK));
+    syncMasks(st);
+    const d = dtmOf(st);
+    const results = [];
+    for (const m of legalMoves(st)) {
+      if (m.remove >= 0) { results.push('mill'); continue; }
+      const c = cloneState(st);
+      applyMove(c, m);
+      results.push(dtmOf(c));
+    }
+    if (d === 1) assert.ok(results.includes('mill'), 'win in 1 needs a mill move');
+    else if (d > 1) assert.equal(Math.max(...results.filter((x) => x !== 'mill' && x < 0)), -(d - 1), 'fastest win in n needs a loss-in-(n-1) child');
+    else if (d < 0) {
+      assert.ok(results.every((x) => x !== 'mill' && x > 0), 'every move of a lost position reaches a win for the opponent');
+      assert.equal(Math.max(...results), -d - 1, 'longest defence is n-1');
+    } else {
+      assert.ok(results.every((x) => x !== 'mill' && x >= 0), 'draw: no mill and no move that loses the opponent');
+      assert.ok(results.includes(0), 'draw: some move keeps the draw');
+    }
+    checked++;
   }
 }
 
-console.log('ALL ENGINE TESTS PASSED (tb3v3 exact DTM, flat TT, bitboard, Zobrist O(1), symmetry 32x, ring-swap eval, undo, Ultra guard, hinge, 3v3 win)');
+// 11. Tablebase scores that cannot finish inside the 50-ply quiet limit are draws.
+{
+  const near = createState();
+  near.hand = [0, 0, 0];
+  near.onBoard = [0, 3, 3];
+  [0, 8, 16].forEach((p) => (near.board[p] = WHITE));
+  [3, 12, 21].forEach((p) => (near.board[p] = BLACK));
+  syncMasks(near);
+  [near.zHi, near.zLo] = computeZobrist(near);
+  const exact = lookupTablebase(tb, near).dtm;
+  assert.notEqual(exact, 0, 'fixture should be a decisive position');
+  near.quiet = 49;
+  const late = findBestMove(near, { maxNodes: 1000, tablebase: tb, variety: false });
+  assert.ok(Math.abs(late.score) < 29000 || Math.abs(exact) === 1, 'a win that cannot finish before the quiet-move draw must not be scored as a win');
+}
+
+// 12. Adaptation: streaks accelerate, draws reset, bounds hold, Ultra is never reached.
+{
+  let st = 0;
+  let n = 3000;
+  for (let i = 0; i < 5; i++) { st = nextStreak(st, 'userWin'); n = nodesAfterGame(n, 'userWin', st); }
+  assert.equal(n, 200000, 'five straight wins from Intermediate should reach the Master cap');
+  assert.equal(nextStreak(3, 'draw'), 0, 'a draw resets the streak');
+  assert.ok(nodesAfterGame(3000, 'userWin', 1) > 3000 && nodesAfterGame(3000, 'engineWin', -1) < 3000);
+  assert.equal(nodesAfterGame(10, 'engineWin', -5), 10, 'budget never drops below the minimum');
+}
+
+// 13. Late-move reductions stay off (they made scores depend on table contents).
+assert.equal(SEARCH.lateMoveReductions, false);
+
+console.log('ALL ENGINE TESTS PASSED (tb3v3 exact DTM, flat TT, bitboard, Zobrist O(1), symmetry 32x, ring-swap eval, undo, Ultra guard, hinge, 3v3 win, random eval symmetry, tablebase consistency, quiet-rule guard, adaptive streaks, LMR off)');

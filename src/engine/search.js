@@ -47,6 +47,102 @@ function shuffle(list, random) {
 }
 
 /**
+ * Convert an exact tablebase distance-to-mate into a search score.
+ * The table does not know about the 50-ply no-capture draw rule, so a result that would take
+ * longer than the plies still available is really a draw and is scored 0.
+ * @param {number} dtm   Plies to mate from the side to move (+ win, - loss, 0 draw).
+ * @param {number} ply   Distance from the search root, so shorter wins score higher.
+ * @param {number} quiet Plies played since the last capture or placement.
+ */
+function tablebaseScore(dtm, ply, quiet) {
+  if (dtm === 0 || quiet + Math.abs(dtm) > RULES.quietPliesForDraw) return 0;
+  return dtm > 0 ? WIN - ply - dtm : -WIN + ply - dtm;
+}
+
+/**
+ * Turn the game's repetition counts into packed Zobrist keys, once per search.
+ * Only positions already seen twice matter: reaching them again is the third time, i.e. a draw.
+ * @param {Map<string|number, number>} gameHistory position key -> times seen
+ * @returns {Set<number>}
+ */
+function repeatedPositionKeys(gameHistory) {
+  const keys = new Set();
+  for (const [k, count] of gameHistory.entries()) {
+    if (count < 2) continue;
+    if (typeof k === 'number') {
+      keys.add(k);
+    } else if (typeof k === 'string' && k.length >= 27) {
+      // positionKey() layout: 24 board digits, side to move, white hand, black hand.
+      const board = new Array(24);
+      for (let i = 0; i < 24; i++) board[i] = k.charCodeAt(i) - 48;
+      const turn = k.charCodeAt(24) - 48;
+      const hand = [0, k.charCodeAt(25) - 48, k.charCodeAt(26) - 48];
+      const [hi, lo] = computeZobrist({ board, turn, hand });
+      keys.add(packHash(hi, lo));
+    }
+  }
+  return keys;
+}
+
+/**
+ * Group root placement moves that lead to symmetric copies of the same position.
+ * Only one representative per group is searched; the others are kept so the final choice can
+ * still be spread randomly across the symmetric twins.
+ * @returns {{ unique: object[], twins: Map<object, object[]> }}
+ */
+function groupSymmetricRootMoves(s, rootMoves) {
+  const groups = new Map();
+  const unique = [];
+  for (const m of rootMoves) {
+    const undo = applyMove(s, m);
+    const key = canonicalPosition(s).key;
+    undoMove(s, undo);
+    const group = groups.get(key);
+    if (group) {
+      group.push(m);
+    } else {
+      groups.set(key, [m]);
+      unique.push(m);
+    }
+  }
+  const twins = new Map();
+  for (const group of groups.values()) twins.set(group[0], group);
+  return { unique, twins };
+}
+
+/**
+ * Pick a move in an exactly solved 3-vs-3 endgame: capture if possible, otherwise the move
+ * with the fastest forced win, else a draw, else the longest resistance.
+ * Ties are broken randomly so the endgame does not look scripted.
+ */
+function pickTablebaseMove(s, rootMoves, tablebase, random, rootKey) {
+  const captures = rootMoves.filter((m) => m.remove >= 0); // a capture leaves the opponent with 2 stones
+  if (captures.length > 0) {
+    const pick = captures[Math.floor(random() * captures.length)];
+    return { move: pick, score: WIN - 1, depth: 1, nodes: rootMoves.length, moveCount: rootMoves.length, forced: false, candidates: captures.length, rootKey };
+  }
+  let pool = [];
+  let bestScore = -Infinity;
+  for (const m of rootMoves) {
+    const undo = applyMove(s, m);
+    const child = lookupTablebase(tablebase, s);
+    undoMove(s, undo);
+    // child.dtm is from the opponent's point of view; flip it and add our own ply.
+    const childDtm = child ? child.dtm : 0;
+    const dtmForUs = childDtm < 0 ? -childDtm + 1 : childDtm > 0 ? -(childDtm + 1) : 0;
+    const score = tablebaseScore(dtmForUs, 0, s.quiet);
+    if (score > bestScore) {
+      bestScore = score;
+      pool = [m];
+    } else if (score === bestScore) {
+      pool.push(m);
+    }
+  }
+  const pick = pool[Math.floor(random() * pool.length)];
+  return { move: pick, score: bestScore, depth: 26, nodes: rootMoves.length, moveCount: rootMoves.length, forced: false, candidates: pool.length, rootKey };
+}
+
+/**
  * Find the best move for `state.turn` using iterative-deepening PVS alpha-beta.
  * @param {object} state - Current game state (not mutated).
  * @param {object} [options={}] - Search budget, persistent TT, learning maps, and eval profile options.
@@ -55,7 +151,7 @@ function shuffle(list, random) {
 export function findBestMove(state, options = {}) {
   const maxNodes = options.maxNodes || 100;
   const maxDepth = options.maxDepth || SEARCH.maxDepth;
-  const defaultMinDepth = maxNodes <= 100 ? 1 : maxNodes <= 4000 ? 2 : SEARCH.minDepth;
+  const defaultMinDepth = maxNodes <= 100 ? 1 : maxNodes <= 1000 ? 2 : SEARCH.minDepth;
   const minDepth = options.minDepth === undefined ? defaultMinDepth : options.minDepth;
   const maxMs = options.maxMs || SEARCH.maxMs;
   const random = options.random || Math.random;
@@ -65,7 +161,6 @@ export function findBestMove(state, options = {}) {
   const tablebase = TABLEBASE.enabled ? options.tablebase || null : null;
   const ultra = Boolean(options.ultra);
   const evalWeights = options.evalWeights || EVAL;
-  const isDefaultWeights = Object.keys(EVAL).every((k) => evalWeights[k] === EVAL[k]);
   const variety = options.variety !== false;
   const repetition = options.repetition !== false;
   const margin = options.varietyMargin === undefined ? SEARCH.varietyMargin : options.varietyMargin;
@@ -86,23 +181,8 @@ export function findBestMove(state, options = {}) {
   let limit = maxNodes;
   let canAbort = false;
 
-  // Pre-convert incoming game history string keys to O(1) packed Zobrist integer keys ONCE.
-  const historyZKeys = new Set();
-  if (repetition && gameHistory.size > 0) {
-    for (const [k, count] of gameHistory.entries()) {
-      if (count >= 2 && typeof k === 'string' && k.length >= 27) {
-        const b = new Array(24);
-        for (let i = 0; i < 24; i++) b[i] = k.charCodeAt(i) - 48;
-        const turn = k.charCodeAt(24) - 48;
-        const h1 = k.charCodeAt(25) - 48;
-        const h2 = k.charCodeAt(26) - 48;
-        const [hi, lo] = computeZobrist({ board: b, turn, hand: [0, h1, h2] });
-        historyZKeys.add(packHash(hi, lo));
-      } else if (count >= 2 && typeof k === 'number') {
-        historyZKeys.add(k);
-      }
-    }
-  }
+  // Positions already seen twice in the real game count as draws if the search reaches them.
+  const historyZKeys = repetition ? repeatedPositionKeys(gameHistory) : new Set();
 
   function variationBiasForCurrent() {
     if (!variations || variations.size === 0) return 0;
@@ -243,10 +323,7 @@ export function findBestMove(state, options = {}) {
 
     if (tablebase) {
       const tb = lookupTablebase(tablebase, s);
-      if (tb) {
-        if (tb.dtm === 0 || s.quiet + Math.abs(tb.dtm) > RULES.quietPliesForDraw) return 0;
-        return tb.dtm > 0 ? WIN - ply - tb.dtm : -WIN + ply - tb.dtm;
-      }
+      if (tb) return tablebaseScore(tb.dtm, ply, s.quiet);
     }
 
     if (depth <= 0) {
@@ -257,7 +334,9 @@ export function findBestMove(state, options = {}) {
 
     // Check cross-game 32-way symmetry experience store only near root/shallow layers
     // where canonical hashing cost is negligible relative to subtree size.
-    const useExp = experience && experience.size > 0 && (!ultra || isDefaultWeights) && depth >= 3;
+    // Learned scores are only trusted for the normal levels. (The old `evalWeights === EVAL`
+    // identity check could never be true inside the worker, where options are structured-cloned.)
+    const useExp = experience && experience.size > 0 && !ultra && depth >= 3;
     if (useExp) {
       const exp = experience.get(canonicalPosition(s).key);
       if (exp && exp.depth >= depth && Math.abs(exp.score) < WIN - 100) {
@@ -285,22 +364,29 @@ export function findBestMove(state, options = {}) {
     if (moves.length === 0) return -WIN + ply;
     orderMoves(moves, ttMove, ply);
 
+    const inSlidingMidgame = s.hand[s.turn] === 0 && s.onBoard[s.turn] > 3;
     let best = -Infinity;
     let bestMove = null;
-    let first = true;
+    let moveIdx = 0;
     for (const m of moves) {
       const undo = applyMove(s, m);
       let score;
-      if (first) {
+      if (moveIdx === 0) {
         score = -negamax(depth - 1, -beta, -alpha, ply + 1);
       } else {
-        score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
+        // Conservative LMR: only reduce late quiet sliding moves in non-flying midgame.
+        const useLmr = SEARCH.lateMoveReductions && depth >= 3 && moveIdx >= 4 && inSlidingMidgame && m.remove < 0;
+        const scoutDepth = useLmr ? depth - 2 : depth - 1;
+        score = -negamax(scoutDepth, -alpha - 1, -alpha, ply + 1);
+        if (useLmr && score > alpha) {
+          score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
+        }
         if (score > alpha && score < beta) {
           score = -negamax(depth - 1, -beta, -alpha, ply + 1);
         }
       }
       undoMove(s, undo);
-      first = false;
+      moveIdx++;
       if (score > best) {
         best = score;
         bestMove = m;
@@ -333,57 +419,18 @@ export function findBestMove(state, options = {}) {
 
   shuffle(rootMoves, random);
 
-  // Deduplicate symmetrically identical placement moves at the root so Ultra never
-  // wastes search budget re-evaluating rotated/flipped copies, while keeping every
-  // symmetric twin so the chosen move can still be picked randomly at the end.
-  const symTwins = new Map();
-  if (s.hand[s.turn] > 0 && rootMoves.length > 1) {
-    const groups = new Map();
-    const uniqueMoves = [];
-    for (const m of rootMoves) {
-      const undo = applyMove(s, m);
-      const ck = canonicalPosition(s).key;
-      undoMove(s, undo);
-      const g = groups.get(ck);
-      if (!g) {
-        groups.set(ck, [m]);
-        uniqueMoves.push(m);
-      } else {
-        g.push(m);
-      }
-    }
-    for (const g of groups.values()) symTwins.set(g[0], g);
-    rootMoves = uniqueMoves;
+  // Placement moves that only differ by a board symmetry are searched once; the twins are kept
+  // so the final pick can still land on any of them.
+  let symTwins = new Map();
+  if (s.hand[s.turn] > 0) {
+    const grouped = groupSymmetricRootMoves(s, rootMoves);
+    rootMoves = grouped.unique;
+    symTwins = grouped.twins;
   }
 
-  // If already in a 3v3 flying endgame and the verified retrograde TB is loaded,
-  // pick the mathematically exact fastest win / draw / longest resistance immediately.
+  // In a solved 3-vs-3 endgame the tablebase is exact, so no search is needed.
   if (tablebase && tablebase.count > 0 && lookupTablebase(tablebase, s) !== null) {
-    const winCaps = rootMoves.filter((m) => m.remove >= 0);
-    if (winCaps.length > 0) {
-      const pick = winCaps[Math.floor(random() * winCaps.length)];
-      return { move: pick, score: WIN - 1, depth: 1, nodes: rootMoves.length, moveCount: rootMoves.length, forced: false, candidates: winCaps.length, rootKey };
-    }
-    let exactBestPool = [];
-    let exactScore = -Infinity;
-    for (const m of rootMoves) {
-      const undo = applyMove(s, m);
-      const child = lookupTablebase(tablebase, s);
-      undoMove(s, undo);
-      const dtm = child ? child.dtm : 0;
-      // Guard against the 50-ply quiet draw rule (1 quiet ply just played + |dtm| remaining).
-      const quietDraw = dtm !== 0 && s.quiet + Math.abs(dtm) > RULES.quietPliesForDraw;
-      // Score from our perspective (child.dtm is from opponent's perspective).
-      const sc = quietDraw || dtm === 0 ? 0 : dtm < 0 ? WIN - 1 + dtm : -WIN + 1 + dtm;
-      if (sc > exactScore) {
-        exactScore = sc;
-        exactBestPool = [m];
-      } else if (sc === exactScore) {
-        exactBestPool.push(m);
-      }
-    }
-    const pick = exactBestPool[Math.floor(random() * exactBestPool.length)];
-    return { move: pick, score: exactScore, depth: 26, nodes: rootMoves.length, moveCount: rootMoves.length, forced: false, candidates: exactBestPool.length, rootKey };
+    return pickTablebaseMove(s, rootMoves, tablebase, random, rootKey);
   }
 
   let best = { move: rootMoves[0], score: 0, depth: 0 };

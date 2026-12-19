@@ -8,7 +8,7 @@ import { createState, cloneState, legalMoves, applyMove, getResult, positionKey,
 import { findBestMove } from '../engine/search.js';
 import { loadTablebase } from '../engine/tablebase.js';
 import { WHITE, BLACK, EMPTY, other } from '../engine/board.js';
-import { initialNodes, nearestLevelIndex, nodesAfterGame, nodesForLevel, ratingFromNodes } from '../engine/rating.js';
+import { initialNodes, nearestLevelIndex, nextStreak, nodesAfterGame, nodesForLevel, ratingFromNodes } from '../engine/rating.js';
 import { loadNodes, saveNodes } from '../storage/storage.js';
 import {
   loadExperience,
@@ -64,6 +64,7 @@ export default function useMorrisGame() {
   const enginePositionsRef = useRef([]);
   const ultraProfileIdxRef = useRef(pickNextProfileIndex(-1));
   const timers = useRef([]);
+  const streakRef = useRef(0); // consecutive player wins (+) or engine wins (-) for adaptive play
   const workerRef = useRef(null);
   const workerReqRef = useRef(0);
   const workerHandlersRef = useRef(new Map());
@@ -207,7 +208,8 @@ export default function useMorrisGame() {
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
 
     // Adaptive play only updates non-Ultra tiers; Ultra stays at its configured floor.
-    const nodes = isUltra ? Math.max(ULTRA.baseNodes, cur.nodes) : nodesAfterGame(cur.nodes, outcome);
+    streakRef.current = nextStreak(streakRef.current, outcome);
+    const nodes = isUltra ? Math.max(ULTRA.baseNodes, cur.nodes) : nodesAfterGame(cur.nodes, outcome, streakRef.current);
     commit({ nodes, levelIndex: isUltra ? ULTRA.levelIndex : nearestLevelIndex(nodes) });
     saveNodes(nodes);
 
@@ -296,6 +298,7 @@ export default function useMorrisGame() {
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
     let nodes = cur.nodes;
     if (!isUltra && !cur.result && cur.moveCount > 0) {
+      streakRef.current = nextStreak(streakRef.current, 'abandoned');
       nodes = nodesAfterGame(nodes, 'abandoned');
       saveNodes(nodes);
     }
