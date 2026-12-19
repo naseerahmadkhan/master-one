@@ -8,7 +8,7 @@ import { findBestMove } from '../src/engine/search.js';
 import { nearestLevelIndex, clampNodes } from '../src/engine/rating.js';
 import { SYMMETRIES, WHITE, BLACK, EMPTY, POINT_COUNT } from '../src/engine/board.js';
 import { parseTablebase, lookupTablebase } from '../src/engine/tablebase.js';
-import { ULTRA, ULTRA_PROFILES, TABLEBASE } from '../src/config.js';
+import { EVAL, ULTRA, ULTRA_PROFILES, TABLEBASE } from '../src/config.js';
 
 function swapColors(s) {
   return {
@@ -128,6 +128,33 @@ for (const m of legalMoves(sB)) {
   undoMove(sB, u);
   assert.equal(sB.wMask, 0, 'wMask mismatch after undoMove');
   assert.equal(sB.bMask, 0, 'bMask mismatch after undoMove');
+}
+
+
+// 9. Exact 16-way spatial symmetry check across 2,000 random sliding positions.
+let rng = 0xdeadbeef;
+const nextR = () => ((rng = (rng * 1664525 + 1013904223) >>> 0) / 4294967296);
+for (let i = 0; i < 2000; i++) {
+  const st = createState();
+  st.hand = [0, 0, 0];
+  const nw = 4 + Math.floor(nextR() * 4);
+  const nb = 4 + Math.floor(nextR() * 4);
+  st.onBoard = [0, nw, nb];
+  st.turn = i % 2 === 0 ? WHITE : BLACK;
+  const pts = [];
+  while (pts.length < nw + nb) {
+    const p = Math.floor(nextR() * 24);
+    if (!pts.includes(p)) pts.push(p);
+  }
+  for (let j = 0; j < nw; j++) st.board[pts[j]] = WHITE;
+  for (let j = nw; j < nw + nb; j++) st.board[pts[j]] = BLACK;
+  const bSc = evaluate(st, EVAL);
+  for (let sym = 1; sym < SYMMETRIES.length; sym++) {
+    const perm = SYMMETRIES[sym];
+    const b2 = new Array(POINT_COUNT).fill(EMPTY);
+    for (let k = 0; k < POINT_COUNT; k++) b2[perm[k]] = st.board[k];
+    assert.equal(evaluate({ ...st, board: b2 }, EVAL), bSc, `eval asymmetry on sample ${i} sym ${sym}`);
+  }
 }
 
 console.log('ALL ENGINE TESTS PASSED (tb3v3 exact DTM, flat TT, bitboard, Zobrist O(1), symmetry 32x, ring-swap eval, undo, Ultra guard, hinge, 3v3 win)');

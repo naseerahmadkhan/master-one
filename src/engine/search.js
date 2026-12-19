@@ -55,7 +55,7 @@ function shuffle(list, random) {
 export function findBestMove(state, options = {}) {
   const maxNodes = options.maxNodes || 100;
   const maxDepth = options.maxDepth || SEARCH.maxDepth;
-  const defaultMinDepth = maxNodes <= 100 ? 1 : maxNodes <= 1000 ? 2 : SEARCH.minDepth;
+  const defaultMinDepth = maxNodes <= 100 ? 1 : maxNodes <= 4000 ? 2 : SEARCH.minDepth;
   const minDepth = options.minDepth === undefined ? defaultMinDepth : options.minDepth;
   const maxMs = options.maxMs || SEARCH.maxMs;
   const random = options.random || Math.random;
@@ -65,6 +65,7 @@ export function findBestMove(state, options = {}) {
   const tablebase = TABLEBASE.enabled ? options.tablebase || null : null;
   const ultra = Boolean(options.ultra);
   const evalWeights = options.evalWeights || EVAL;
+  const isDefaultWeights = Object.keys(EVAL).every((k) => evalWeights[k] === EVAL[k]);
   const variety = options.variety !== false;
   const repetition = options.repetition !== false;
   const margin = options.varietyMargin === undefined ? SEARCH.varietyMargin : options.varietyMargin;
@@ -242,7 +243,10 @@ export function findBestMove(state, options = {}) {
 
     if (tablebase) {
       const tb = lookupTablebase(tablebase, s);
-      if (tb) return tb.dtm > 0 ? WIN - ply - tb.dtm : tb.dtm < 0 ? -WIN + ply - tb.dtm : 0;
+      if (tb) {
+        if (tb.dtm === 0 || s.quiet + Math.abs(tb.dtm) > RULES.quietPliesForDraw) return 0;
+        return tb.dtm > 0 ? WIN - ply - tb.dtm : -WIN + ply - tb.dtm;
+      }
     }
 
     if (depth <= 0) {
@@ -253,7 +257,7 @@ export function findBestMove(state, options = {}) {
 
     // Check cross-game 32-way symmetry experience store only near root/shallow layers
     // where canonical hashing cost is negligible relative to subtree size.
-    const useExp = experience && experience.size > 0 && (!ultra || evalWeights === EVAL) && depth >= 3;
+    const useExp = experience && experience.size > 0 && (!ultra || isDefaultWeights) && depth >= 3;
     if (useExp) {
       const exp = experience.get(canonicalPosition(s).key);
       if (exp && exp.depth >= depth && Math.abs(exp.score) < WIN - 100) {
@@ -281,29 +285,22 @@ export function findBestMove(state, options = {}) {
     if (moves.length === 0) return -WIN + ply;
     orderMoves(moves, ttMove, ply);
 
-    const inSlidingMidgame = s.hand[s.turn] === 0 && s.onBoard[s.turn] > 3;
     let best = -Infinity;
     let bestMove = null;
-    let moveIdx = 0;
+    let first = true;
     for (const m of moves) {
       const undo = applyMove(s, m);
       let score;
-      if (moveIdx === 0) {
+      if (first) {
         score = -negamax(depth - 1, -beta, -alpha, ply + 1);
       } else {
-        // Conservative LMR: only reduce late quiet sliding moves in non-flying midgame.
-        const useLmr = depth >= 3 && moveIdx >= 4 && inSlidingMidgame && m.remove < 0;
-        const scoutDepth = useLmr ? depth - 2 : depth - 1;
-        score = -negamax(scoutDepth, -alpha - 1, -alpha, ply + 1);
-        if (useLmr && score > alpha) {
-          score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
-        }
+        score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
         if (score > alpha && score < beta) {
           score = -negamax(depth - 1, -beta, -alpha, ply + 1);
         }
       }
       undoMove(s, undo);
-      moveIdx++;
+      first = false;
       if (score > best) {
         best = score;
         bestMove = m;
@@ -374,8 +371,10 @@ export function findBestMove(state, options = {}) {
       const child = lookupTablebase(tablebase, s);
       undoMove(s, undo);
       const dtm = child ? child.dtm : 0;
+      // Guard against the 50-ply quiet draw rule (1 quiet ply just played + |dtm| remaining).
+      const quietDraw = dtm !== 0 && s.quiet + Math.abs(dtm) > RULES.quietPliesForDraw;
       // Score from our perspective (child.dtm is from opponent's perspective).
-      const sc = dtm < 0 ? WIN - 1 + dtm : dtm > 0 ? -WIN + 1 + dtm : 0;
+      const sc = quietDraw || dtm === 0 ? 0 : dtm < 0 ? WIN - 1 + dtm : -WIN + 1 + dtm;
       if (sc > exactScore) {
         exactScore = sc;
         exactBestPool = [m];
