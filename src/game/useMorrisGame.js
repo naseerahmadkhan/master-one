@@ -97,12 +97,23 @@ export default function useMorrisGame() {
     const worker = new Worker(new URL('../engine/engine.worker.js', import.meta.url), { type: 'module' });
     worker.onmessage = (e) => {
       const { reqId, id, found } = e.data || {};
-      const handler = workerHandlersRef.current.get(reqId);
+      const request = workerHandlersRef.current.get(reqId);
       workerHandlersRef.current.delete(reqId);
-      if (handler && id === ref.current.gameId) handler(found);
+      if (request && id === ref.current.gameId) request.finishWith(found);
     };
     worker.onerror = () => {
+      // Preserve pending requests before terminating; otherwise the UI can remain
+      // stuck in its thinking state forever after an asynchronous worker failure.
+      const pending = Array.from(workerHandlersRef.current.values());
       terminateWorker();
+      for (const request of pending) {
+        if (!request || ref.current.gameId !== request.gameId) continue;
+        later(() => {
+          runFallback(request.gameId, request.options, request.finishWith).catch(() => {
+            if (ref.current.gameId === request.gameId) commit({ thinking: false });
+          });
+        }, 0);
+      }
     };
     workerRef.current = worker;
     return worker;
@@ -180,7 +191,7 @@ export default function useMorrisGame() {
       const worker = ensureWorker();
       const reqId = ++workerReqRef.current;
       workerHandlersRef.current.clear();
-      workerHandlersRef.current.set(reqId, finishWith);
+      workerHandlersRef.current.set(reqId, { gameId, options: opts, finishWith });
       worker.postMessage({
         reqId,
         id: gameId,

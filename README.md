@@ -37,3 +37,10 @@ tests/engine.test.js       automated engine invariants & regression checks
   - The displayed Elo (`400 + 300 * log10(nodes)`) is a heuristic budget scale rather than a calibrated tournament rating, and Ultra is strong but not mathematically unbeatable (Nine Men's Morris is a solved draw requiring multi-GB retrograde tables).
 - **Persistent Web Worker:** One worker is reused across turns to avoid per-move startup and serialization overhead.
 - **Exact 3v3 Retrograde Tablebase (`public/tb3v3.bin`):** Replaces the old buggy `f3v3.64b` file (`TABLEBASE.enabled = true`). Solves all 2,691,920 valid 3v3 flying positions (169,626 canonical under 16-way spatial symmetry) with exact Distance-To-Mate (DTM), verified with 0 errors across 5,000 random Bellman checks.
+
+
+## Engine correctness notes
+
+- Transposition-table probes include the quiet-ply counter because draw proximity changes the value of an otherwise identical board position.
+- Search move application is paired with `try/finally` undo so node/time aborts cannot leave the search state mutated while unwinding.
+- If the Web Worker fails asynchronously, pending requests are retried through the main-thread fallback engine instead of leaving the game stuck in its thinking state.

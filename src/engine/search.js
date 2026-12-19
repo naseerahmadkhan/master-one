@@ -204,8 +204,12 @@ export function findBestMove(state, options = {}) {
 
     for (const m of caps) {
       const undo = applyMove(s, m);
-      const score = -quiesce(-beta, -alpha, ply + 1, qDepth - 1);
-      undoMove(s, undo);
+      let score;
+      try {
+        score = -quiesce(-beta, -alpha, ply + 1, qDepth - 1);
+      } finally {
+        undoMove(s, undo);
+      }
       if (score >= beta) return beta;
       if (score > alpha) alpha = score;
     }
@@ -268,7 +272,8 @@ export function findBestMove(state, options = {}) {
     const startAlpha = alpha;
     const zKey = packHash(s.zHi, s.zLo);
     let ttMove = -1;
-    const ttIdx = table.probe(zKey);
+    // Same board can have a different value near the quiet-ply draw limit.
+    const ttIdx = table.probe(zKey, s.quiet);
     if (ttIdx >= 0) {
       ttMove = table.moves[ttIdx];
       if (table.depths[ttIdx] >= depth) {
@@ -291,15 +296,18 @@ export function findBestMove(state, options = {}) {
     for (const m of moves) {
       const undo = applyMove(s, m);
       let score;
-      if (first) {
-        score = -negamax(depth - 1, -beta, -alpha, ply + 1);
-      } else {
-        score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
-        if (score > alpha && score < beta) {
+      try {
+        if (first) {
           score = -negamax(depth - 1, -beta, -alpha, ply + 1);
+        } else {
+          score = -negamax(depth - 1, -alpha - 1, -alpha, ply + 1);
+          if (score > alpha && score < beta) {
+            score = -negamax(depth - 1, -beta, -alpha, ply + 1);
+          }
         }
+      } finally {
+        undoMove(s, undo);
       }
-      undoMove(s, undo);
       first = false;
       if (score > best) {
         best = score;
@@ -320,7 +328,7 @@ export function findBestMove(state, options = {}) {
     }
 
     const flag = best <= startAlpha ? TT_UPPER : best >= beta ? TT_LOWER : TT_EXACT;
-    table.store(zKey, depth, toTTScore(best, ply), flag, bestMove);
+    table.store(zKey, depth, toTTScore(best, ply), flag, bestMove, s.quiet);
     return best;
   }
 
@@ -404,10 +412,14 @@ export function findBestMove(state, options = {}) {
         let alpha = aspAlpha;
         for (const m of order) {
           const undo = applyMove(s, m);
-          const rawScore = -negamax(depth - 1, -aspBeta, -alpha, 1);
-          const bias = Math.abs(rawScore) < WIN - 100 ? variationBiasForCurrent() : 0;
-          const score = rawScore + bias;
-          undoMove(s, undo);
+          let score;
+          try {
+            const rawScore = -negamax(depth - 1, -aspBeta, -alpha, 1);
+            const bias = Math.abs(rawScore) < WIN - 100 ? variationBiasForCurrent() : 0;
+            score = rawScore + bias;
+          } finally {
+            undoMove(s, undo);
+          }
           if (score > iterScore) {
             iterScore = score;
             iterBest = m;
@@ -449,10 +461,14 @@ export function findBestMove(state, options = {}) {
       for (const m of order) {
         if (m === best.move) continue;
         const undo = applyMove(s, m);
-        const bias = variationBiasForCurrent();
-        const effFloor = floor - bias;
-        const score = -negamax(best.depth - 1, -effFloor, -effFloor + 1, 1) + bias;
-        undoMove(s, undo);
+        let score;
+        try {
+          const bias = variationBiasForCurrent();
+          const effFloor = floor - bias;
+          score = -negamax(best.depth - 1, -effFloor, -effFloor + 1, 1) + bias;
+        } finally {
+          undoMove(s, undo);
+        }
         if (score >= floor) {
           pool.push(m);
           candidates++;

@@ -108,11 +108,15 @@ assert.ok(r3 && r3.move.remove >= 0 && r3.score > 29000, 'Expected forced 3v3 wi
 const tt = new TranspositionTable(10);
 const pm = { from: 4, to: 11, remove: 22 };
 assert.deepEqual(unpackMove(packMove(pm)), pm, 'packMove/unpackMove mismatch');
-tt.store(123456789, 5, 42.5, TT_EXACT, pm);
-const idx = tt.probe(123456789);
+tt.store(123456789, 5, 42.5, TT_EXACT, pm, 7);
+const idx = tt.probe(123456789, 7);
 assert.ok(idx >= 0 && tt.depths[idx] === 5 && tt.scores[idx] === 42.5 && tt.flags[idx] === TT_EXACT, 'TT probe mismatch');
+assert.equal(tt.probe(123456789, 8), -1, 'TT must not reuse a position across different quiet-ply draw horizons');
+tt.store(123456789, 6, 12, TT_EXACT, pm, 8);
+assert.equal(tt.probe(123456789, 7), -1, 'TT replacement must not alias a different quiet-ply state');
+assert.ok(tt.probe(123456789, 8) >= 0, 'TT should find the matching quiet-ply state');
 tt.clear();
-assert.equal(tt.probe(123456789), -1, 'TT clear should empty table');
+assert.equal(tt.probe(123456789, 8), -1, 'TT clear should empty table');
 
 // 8. Incremental 24-bit bitboard masks match board after applyMove & undoMove.
 const sB = createState();
