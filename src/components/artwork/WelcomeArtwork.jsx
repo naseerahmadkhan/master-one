@@ -4,7 +4,7 @@ import React from 'react';
 // Radial white-to-gray vignette with crisp monospace/OCR-A style typography.
 export default function WelcomeArtwork({
   title = 'Master One',
-  edition = 'for Android',
+  edition = 'Ultra',
   copyright = `(c) Naseer Khan 2002-${new Date().getFullYear()}`,
   website = 'www.naseer.one',
   taglineLine1 = "Nine Men's Morris",
