@@ -68,8 +68,10 @@ function sideFeatures(s, color) {
       twoEmptyPoints.add(emptyPoint);
       if (placing) {
         threats++;
-        if (!threatTargets.includes(emptyPoint)) threatTargets.push(emptyPoint);
-        threatLines.push(line);
+        if (!threatTargets.includes(emptyPoint)) {
+          threatTargets.push(emptyPoint);
+          threatLines.push(line);
+        }
       } else {
         let canClose = flying;
         if (!canClose) {
@@ -82,8 +84,10 @@ function sideFeatures(s, color) {
         }
         if (canClose) {
           threats++;
-          if (!threatTargets.includes(emptyPoint)) threatTargets.push(emptyPoint);
-          threatLines.push(line);
+          if (!threatTargets.includes(emptyPoint)) {
+            threatTargets.push(emptyPoint);
+            threatLines.push(line);
+          }
         }
       }
     }

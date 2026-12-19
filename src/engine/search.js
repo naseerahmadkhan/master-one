@@ -27,6 +27,18 @@ const WIN = 30000;
 const ABORT = { abort: true };
 const JUNCTION_MASK = JUNCTIONS.reduce((acc, p) => acc | (1 << p), 0);
 
+// Normalize mate scores to distance-from-node so cached forced wins/losses stay exact at any ply.
+function toTTScore(score, ply) {
+  if (score > WIN - 200) return score + ply;
+  if (score < -WIN + 200) return score - ply;
+  return score;
+}
+function fromTTScore(score, ply) {
+  if (score > WIN - 200) return score - ply;
+  if (score < -WIN + 200) return score + ply;
+  return score;
+}
+
 function shuffle(list, random) {
   for (let i = list.length - 1; i > 0; i--) {
     const j = Math.floor(random() * (i + 1));
@@ -256,7 +268,7 @@ export function findBestMove(state, options = {}) {
     if (ttIdx >= 0) {
       ttMove = table.moves[ttIdx];
       if (table.depths[ttIdx] >= depth) {
-        const ttScore = table.scores[ttIdx];
+        const ttScore = fromTTScore(table.scores[ttIdx], ply);
         const ttFlag = table.flags[ttIdx];
         if (ttFlag === TT_EXACT) return ttScore;
         if (ttFlag === TT_LOWER && ttScore > alpha) alpha = ttScore;
@@ -310,10 +322,8 @@ export function findBestMove(state, options = {}) {
       }
     }
 
-    if (Math.abs(best) < WIN - 100) {
-      const flag = best <= startAlpha ? TT_UPPER : best >= beta ? TT_LOWER : TT_EXACT;
-      table.store(zKey, depth, best, flag, bestMove);
-    }
+    const flag = best <= startAlpha ? TT_UPPER : best >= beta ? TT_LOWER : TT_EXACT;
+    table.store(zKey, depth, toTTScore(best, ply), flag, bestMove);
     return best;
   }
 
@@ -406,12 +416,12 @@ export function findBestMove(state, options = {}) {
           if (score > alpha) alpha = score;
           if (alpha >= aspBeta) break;
         }
-        // Re-search with widened window on aspiration fail-low / fail-high.
+        // Re-search with widened window; on a sharp swing beyond ±160 jump straight to full bound.
         if (aspDelta <= WIN && iterScore <= aspAlpha) {
-          aspDelta *= 4;
+          aspDelta = aspDelta < 160 ? 160 : WIN + 2;
           aspAlpha = aspDelta > WIN ? -WIN - 1 : Math.max(-WIN - 1, best.score - aspDelta);
         } else if (aspDelta <= WIN && iterScore >= aspBeta) {
-          aspDelta *= 4;
+          aspDelta = aspDelta < 160 ? 160 : WIN + 2;
           aspBeta = aspDelta > WIN ? WIN + 1 : Math.min(WIN + 1, best.score + aspDelta);
         } else {
           break;
