@@ -5,7 +5,7 @@ import React from 'react';
 export default function WelcomeArtwork({
   title = 'Master One',
   edition = 'for Android',
-  copyright = '(c) 2018-2026 Naseer Khan',
+  copyright = `(c) Naseer Khan 2002-${new Date().getFullYear()}`,
   website = 'www.naseer.one',
   taglineLine1 = "Nine Men's Morris",
   taglineLine2 = 'for the serious player',

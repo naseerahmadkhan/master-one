@@ -46,21 +46,22 @@ function sideFeatures(s, color) {
     }
     if (mine === 3) {
       mills++;
-      if (!placing) {
-        let canOpen = flying;
-        for (const p of line) {
-          closedMillPieces.add(p);
-          if (!canOpen) {
-            for (const n of ADJACENT[p]) {
-              if (b[n] === EMPTY) {
-                canOpen = true;
-                break;
-              }
+      let canOpen = flying;
+      for (const p of line) {
+        if (!placing) closedMillPieces.add(p);
+        if (!canOpen) {
+          for (const n of ADJACENT[p]) {
+            if (b[n] === EMPTY) {
+              canOpen = true;
+              break;
             }
           }
         }
-        if (canOpen) openMills++;
-        else lockedMills++;
+      }
+      if (canOpen) {
+        if (!placing) openMills++;
+      } else {
+        lockedMills++;
       }
     } else if (mine === 2 && empty === 1) {
       twos++;
@@ -121,6 +122,7 @@ function sideFeatures(s, color) {
   }
 
   return {
+    hand: s.hand[color],
     material: s.onBoard[color] + s.hand[color],
     mills,
     twos,
@@ -181,9 +183,13 @@ function pressureDrawBias(attacker, defender) {
 }
 
 function blockadePenalty(side) {
-  if (side.flying || side.placing) return 0;
+  if (side.flying) return 0;
+  const scales = EVAL_TUNING.latePlacementBlockadeScales;
+  const scale = side.hand < scales.length ? scales[side.hand] : 0;
+  if (scale === 0) return 0;
   const cliff = EVAL_TUNING.blockadeCliff;
-  return side.mobility < cliff.length ? cliff[side.mobility] : 0;
+  const base = side.mobility < cliff.length ? cliff[side.mobility] : 0;
+  return base * scale;
 }
 
 function cornerSaturationPenalty(side) {
@@ -239,9 +245,13 @@ export function evaluate(s, weights = EVAL) {
     score += (myFork - oppFork) * f.contestedScale;
   }
 
+  // Apply blockade & locked-mill penalties smoothly during late placement (hand <= 3)
+  // so the engine never walks blindly into a zero-move trap on ply 18.
+  const lockedScale = opening ? EVAL_TUNING.openingLockedMillScale : 1.0;
+  score += blockadePenalty(opp) - blockadePenalty(me);
+  score += EVAL_TUNING.lockedMillPenalty * lockedScale * (opp.lockedMills - me.lockedMills);
+
   if (!opening) {
-    score += blockadePenalty(opp) - blockadePenalty(me);
-    score += EVAL_TUNING.lockedMillPenalty * (opp.lockedMills - me.lockedMills);
     score += pressureDrawBias(me, opp) - pressureDrawBias(opp, me);
   }
 

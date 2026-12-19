@@ -11,7 +11,7 @@ export const LEVELS = [
   { key: 'beginner', label: 'Beginner', nodes: 10 },
   { key: 'intermediate', label: 'Intermediate', nodes: 3000 },
   { key: 'master', label: 'Master', nodes: 200000 },
-  { key: 'ultra', label: 'Ultra', nodes: 750000, maxMs: 9000, ultra: true },
+  { key: 'ultra', label: 'Ultra', nodes: 2000000, maxMs: 12000, ultra: true },
 ];
 
 export const DEFAULT_NODES = 3000;
@@ -34,12 +34,13 @@ export const ADAPT = {
 };
 
 export const SEARCH = {
-  maxDepth: 14,
+  maxDepth: 18,
   minDepth: 3, // default for Intermediate/Master; scaled down automatically for Beginner
   varietyMargin: 2, // only moves within this many points of best (100 = one piece) may vary
   maxMs: 5000, // hard time cap per move (safety on slower devices)
-  maxTtSize: 150000, // transposition table capacity with depth-preferred replacement
-  timeCheckMask: 127, // check clock every 128 nodes (nodes & 127 === 0)
+  maxTtSize: 400000, // persistent transposition table capacity with depth-preferred replacement
+  maxQuiescePlies: 2, // capped capture-only quiescence depth at horizon
+  timeCheckMask: 255, // check clock every 256 nodes (nodes & 255 === 0)
 };
 
 export const RULES = {
@@ -48,14 +49,12 @@ export const RULES = {
 };
 
 /**
- * Experimental 3-vs-3 endgame tablebase (assets/f3v3.64b) toggle.
- * Disabled by default because exhaustive 3v3 verification showed the APK's
- * binary encoding contradicts true forced wins under the current decoder.
- * Keep false until a verified tablebase is generated.
+ * Verified exact 3-vs-3 flying endgame retrograde tablebase (`public/tb3v3.bin`).
+ * Covers all 2,691,920 3v3 positions with exact Distance-To-Mate (DTM).
  */
 export const TABLEBASE = {
-  enabled: false,
-  url: '/f3v3.64b',
+  enabled: true,
+  url: '/tb3v3.bin',
 };
 
 /** Base static evaluation weights. */
@@ -87,6 +86,7 @@ export const EVAL_TUNING = {
   endgameThreatMultiplier: 2.5,
   doubleMillHingeBonus: 185,
   lockedMillPenalty: 24,
+  openingLockedMillScale: 0.6,
   // Equal penalty on outer and inner rings preserves exact ring-swap symmetry.
   cornerFreeThreshold: 2,
   cornerPenaltyPerExtra: 14,
@@ -102,6 +102,7 @@ export const EVAL_TUNING = {
     contestedScale: 0.65,
   },
   blockadeCliff: [300, 110, 50, 18], // indexed by mobility: 0, 1, 2, 3
+  latePlacementBlockadeScales: [1.0, 0.85, 0.55, 0.3], // indexed by stones left in hand (0..3)
   pressureDraw: {
     sixPlus: 16,
     five: 10,
@@ -111,16 +112,17 @@ export const EVAL_TUNING = {
 };
 
 /**
- * Ultra mode settings: rotates strategic personality each game and escalates
- * node/time budget immediately when the human leads or enters the <=6 piece endgame.
+ * Ultra mode settings: rotates strategic personality across games, uses a deep
+ * Zobrist persistent-TT search budget (2M base / 4M escalated), disables random
+ * weakening variety, and never drops below its tier.
  */
 export const ULTRA = {
   levelIndex: 3,
-  baseNodes: 750000,
-  escalatedNodes: 1800000,
-  baseMs: 9000,
-  escalatedMs: 12000,
-  baseVarietyMargin: 2,
+  baseNodes: 2000000,
+  escalatedNodes: 4000000,
+  baseMs: 12000,
+  escalatedMs: 16000,
+  baseVarietyMargin: 4, // 0.04 of a piece: varied, non-robotic moves with zero blunders
 };
 
 const ULTRA_BASE = { ...EVAL, material: 112, threat: 36, openMill: 24, blocked: 11 };

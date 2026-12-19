@@ -1,97 +1,59 @@
-// Decoder and lookup for the original APK's 3-vs-3 endgame tablebase (assets/f3v3.64b).
-// Format (from decompiled e.smali):
-//   Java ObjectInputStream (magic 0xACED0005) containing TC_BLOCKDATA (0x77, uint8 len)
-//   and TC_BLOCKDATALONG (0x7A, uint32 len) chunks of 8-byte big-endian int64 records:
-//     bits  0..23 : lo 24-bit piece mask (APK indexing: clockwise from top midpoint)
-//     bits 24..47 : hi 24-bit piece mask
-//     bit      48 : turn/normalization flag (0 in f3v3.64b)
-//     bits 49..53 : depth - 1 (5 bits)
-//     bits 54..63 : signed 10-bit score (scaled << 5)
-//
-// Upgraded with:
-//   - Numeric 48-bit Map keys (hi * 2^24 + lo, exact in IEEE-754 double) — zero string allocs
-//   - 16-way spatial symmetry lookup (6x more hits from the 4,422 entries)
+/**
+ * Exact 3-vs-3 flying endgame retrograde tablebase (`public/tb3v3.bin`).
+ * Covers all 2,691,920 valid 3v3 positions folded into 169,626 canonical
+ * states under the 16 spatial symmetries (rotations, flips, ring swap).
+ *
+ * Binary format (little-endian):
+ *   bytes 0..3                  : uint32 entry count (103,154)
+ *   bytes 4..(4 + 4*count - 1)  : sorted uint32 canonical keys (myComb * 2024 + oppComb)
+ *   next count bytes            : int8 exact DTM (0 = draw, >0 = win in N plies, <0 = loss in -N plies)
+ *
+ * Immediate 1-ply wins (dtm === 1) are omitted from the sorted table to keep
+ * the asset compact; any canonical key absent from the table is an exact win-in-1.
+ */
 import { SYMMETRIES, other } from './board.js';
 
-const SHIFT_24 = 16777216; // 2^24
+const N_COMB = 2024; // C(24, 3)
 
-// React board index (ring * 8 + pos, starting at TL) -> APK index (starting at T).
-const REACT_TO_APK = Array.from({ length: 24 }, (_, i) => {
-  const ring = Math.floor(i / 8);
-  const pos = i % 8;
-  return ring * 8 + ((pos + 7) % 8);
-});
-
-// Precompute 16 spatial symmetry maps directly into APK bit positions (0..23).
-const APK_SYM_BITS = SYMMETRIES.map((perm) =>
-  perm.map((dst) => 1 << REACT_TO_APK[dst])
-);
-
-export function parseTablebase(arrayBuffer) {
-  const view = new DataView(arrayBuffer);
-  const len = view.byteLength;
-  const table = new Map();
-  if (len < 6) return table;
-  if (view.getUint32(0, false) !== 0xaced0005) return table;
-
-  let pos = 4;
-  const chunks = [];
-  let total = 0;
-
-  while (pos < len) {
-    const tc = view.getUint8(pos++);
-    let chunkLen = 0;
-    if (tc === 0x77) {
-      if (pos >= len) break;
-      chunkLen = view.getUint8(pos++);
-    } else if (tc === 0x7a) {
-      if (pos + 4 > len) break;
-      chunkLen = view.getUint32(pos, false);
-      pos += 4;
-    } else {
-      break;
-    }
-    if (pos + chunkLen > len) break;
-    chunks.push(new Uint8Array(arrayBuffer, pos, chunkLen));
-    total += chunkLen;
-    pos += chunkLen;
-  }
-
-  const payload = new Uint8Array(total);
-  let offset = 0;
-  for (const c of chunks) {
-    payload.set(c, offset);
-    offset += c.byteLength;
-  }
-
-  const dv = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
-  for (let i = 0; i + 8 <= payload.byteLength; i += 8) {
-    const hi32 = dv.getUint32(i, false);
-    const lo32 = dv.getUint32(i + 4, false);
-    // bits 0..23
-    const loMask = lo32 & 0xffffff;
-    // bits 24..47 -> top 8 bits of lo32 + bottom 16 bits of hi32
-    const hiMask = ((lo32 >>> 24) | ((hi32 & 0xffff) << 8)) >>> 0;
-    // bits 49..53 -> (hi32 >>> 17) & 0x1f
-    const depth = ((hi32 >>> 17) & 0x1f) + 1;
-    // bits 54..63 -> top 10 bits of hi32 (signed 10-bit)
-    let rawScore = (hi32 >>> 22) & 0x3ff;
-    if (rawScore >= 512) rawScore -= 1024;
-    const score = rawScore << 5;
-
-    table.set(hiMask * SHIFT_24 + loMask, { score, depth });
-  }
-  return table;
+function combIdx(a, b, c) {
+  // Sort 3 distinct indices 0..23 ascending without array allocation.
+  let x = a;
+  let y = b;
+  let z = c;
+  if (x > y) { const t = x; x = y; y = t; }
+  if (y > z) { const t = y; y = z; z = t; }
+  if (x > y) { const t = x; x = y; y = t; }
+  return ((z * (z - 1) * (z - 2)) / 6) + ((y * (y - 1)) / 2) + x;
 }
 
-export async function loadTablebase(url = '/f3v3.64b') {
+/**
+ * Parse a `tb3v3.bin` ArrayBuffer into zero-GC typed arrays for O(log N) lookup.
+ * @param {ArrayBuffer} arrayBuffer
+ * @returns {{ count: number, keys: Uint32Array, vals: Int8Array, size: number }}
+ */
+export function parseTablebase(arrayBuffer) {
+  if (!arrayBuffer || arrayBuffer.byteLength < 4) {
+    return { count: 0, keys: new Uint32Array(0), vals: new Int8Array(0), size: 0 };
+  }
+  const dv = new DataView(arrayBuffer);
+  const count = dv.getUint32(0, true);
+  const expected = 4 + count * 5;
+  if (arrayBuffer.byteLength !== expected) {
+    return { count: 0, keys: new Uint32Array(0), vals: new Int8Array(0), size: 0 };
+  }
+  const keys = new Uint32Array(arrayBuffer.slice(4, 4 + count * 4));
+  const vals = new Int8Array(arrayBuffer.slice(4 + count * 4, expected));
+  return { count, keys, vals, size: count };
+}
+
+export async function loadTablebase(url = '/tb3v3.bin') {
   try {
     const res = await fetch(url);
-    if (!res.ok) return new Map();
+    if (!res.ok) return { count: 0, keys: new Uint32Array(0), vals: new Int8Array(0), size: 0 };
     const buf = await res.arrayBuffer();
     return parseTablebase(buf);
   } catch {
-    return new Map();
+    return { count: 0, keys: new Uint32Array(0), vals: new Int8Array(0), size: 0 };
   }
 }
 
@@ -99,25 +61,53 @@ export function is3v3Endgame(s) {
   return s.hand[1] === 0 && s.hand[2] === 0 && s.onBoard[1] === 3 && s.onBoard[2] === 3;
 }
 
+function binarySearch(keys, count, target) {
+  let lo = 0;
+  let hi = count - 1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const v = keys[mid];
+    if (v === target) return mid;
+    if (v < target) lo = mid + 1;
+    else hi = mid - 1;
+  }
+  return -1;
+}
+
+/**
+ * Look up exact Distance-To-Mate (DTM) for a 3-vs-3 flying endgame state.
+ * @param {{ count: number, keys: Uint32Array, vals: Int8Array }} tablebase
+ * @param {object} s - Game state.
+ * @returns {{ dtm: number }|null} Exact DTM from `s.turn`'s perspective, or null if not 3v3 / unloaded.
+ */
 export function lookupTablebase(tablebase, s) {
-  if (!tablebase || tablebase.size === 0 || !is3v3Endgame(s)) return null;
+  if (!tablebase || tablebase.count === 0 || !is3v3Endgame(s)) return null;
   const me = s.turn;
   const opp = other(me);
   const b = s.board;
-  // Collect exact 6 occupied squares so symmetry checks loop 6 times instead of 24.
-  const myPts = [];
-  const oppPts = [];
+  let m0 = -1, m1 = -1, m2 = -1;
+  let o0 = -1, o1 = -1, o2 = -1;
   for (let i = 0; i < 24; i++) {
-    const v = b[i];
-    if (v === me) myPts.push(i);
-    else if (v === opp) oppPts.push(i);
+    const c = b[i];
+    if (c === me) {
+      if (m0 < 0) m0 = i;
+      else if (m1 < 0) m1 = i;
+      else m2 = i;
+    } else if (c === opp) {
+      if (o0 < 0) o0 = i;
+      else if (o1 < 0) o1 = i;
+      else o2 = i;
+    }
   }
+  let bestKey = 0x7fffffff;
   for (let sym = 0; sym < 16; sym++) {
-    const bits = APK_SYM_BITS[sym];
-    const myMask = bits[myPts[0]] | bits[myPts[1]] | bits[myPts[2]];
-    const oppMask = bits[oppPts[0]] | bits[oppPts[1]] | bits[oppPts[2]];
-    const hit = tablebase.get(myMask * SHIFT_24 + oppMask);
-    if (hit) return hit;
+    const perm = SYMMETRIES[sym];
+    const mc = combIdx(perm[m0], perm[m1], perm[m2]);
+    const oc = combIdx(perm[o0], perm[o1], perm[o2]);
+    const k = mc * N_COMB + oc;
+    if (k < bestKey) bestKey = k;
   }
-  return null;
+  const idx = binarySearch(tablebase.keys, tablebase.count, bestKey);
+  if (idx < 0) return { dtm: 1 }; // omitted entries are guaranteed 1-ply immediate wins
+  return { dtm: tablebase.vals[idx] };
 }

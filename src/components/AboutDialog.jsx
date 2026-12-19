@@ -3,8 +3,9 @@ import Dialog, { DialogButton } from './Dialog.jsx';
 import { APP_NAME } from '../config.js';
 
 // Matches APK About dialog strings from f.smali:
-// Title: "Master One", Message: "(c) Naseer Khan 2018-2026, www.naseer.one", Button: "Wow !"
+// Title: "Master One", Message: "(c) Naseer Khan 2002-{currentYear}, www.naseer.one", Button: "Wow !"
 export default function AboutDialog({ visible, onClose }) {
+  const currentYear = new Date().getFullYear();
   return (
     <Dialog
       visible={visible}
@@ -12,7 +13,7 @@ export default function AboutDialog({ visible, onClose }) {
       onClose={onClose}
       actions={<DialogButton label="Wow !" primary onClick={onClose} />}
     >
-      <p>(c) Naseer Khan 2018-2026, www.naseer.one</p>
+      <p>(c) Naseer Khan 2002-{currentYear}, www.naseer.one</p>
     </Dialog>
   );
 }

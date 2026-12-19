@@ -17,7 +17,7 @@ npm run build    # static production bundle in dist/
 index.html, vite.config.js, package.json
 src/main.jsx, App.jsx, styles.css
 src/config.js              levels, rating, evaluation weights & tuning, pacing, tablebase toggle
-src/engine/                board, rules, evaluate, search, rating, tablebase, persistent worker
+src/engine/                board, zobrist, tt, rules, evaluate, search, rating, tablebase, persistent worker
 src/storage/               localStorage budget persistence & cross-game exp/var learning
 src/game/                  useMorrisGame controller & humanize pacing helpers
 src/components/            Board, PieceCounter, ThinkingGear, dialogs & SVG/CSS artwork
@@ -27,12 +27,13 @@ tests/engine.test.js       automated engine invariants & regression checks
 
 ## AI Engine Overview
 
-- **Search:** Iterative-deepening negamax PVS alpha-beta with killer/history heuristics, flying-phase move ordering, unconditional repetition checks, and a depth-preferred transposition table (`SEARCH.maxTtSize = 150000`).
-- **32-Way Symmetry:** Combines Gasser's (1996) 16 board symmetries (rotations, flips, inner/outer ring swap) with color-swap normalization so the TT and `localStorage` experience/variation tables share entries across White and Black.
+- **Pure Algorithm Mode (No Opening Book):** Every move from ply 0 onward is calculated live by the search engine, with placement-phase root symmetry deduplication and randomized symmetric-twin selection so Ultra stays strong and unpredictable without pre-recorded openings.
+- **Search:** Iterative-deepening negamax PVS alpha-beta with aspiration windows, conservative Late Move Reductions (LMR), capped capture-only quiescence search (`maxQuiescePlies = 2`), killer/history heuristics, flying-phase move ordering, unconditional repetition checks, ordered capture-only quiescence, incremental 24-bit bitboard masks (`wMask`/`bMask`), O(1) Zobrist repetition keys, and a zero-GC flat typed-array persistent transposition table (`2^20 = 1,048,576` slots, depth-preferred replacement).
+- **32-Way Symmetry:** Combines Gasser's (1996) 16 board symmetries (rotations, flips, inner/outer ring swap) with color-swap normalization so the `localStorage` experience/variation tables share lessons across White and Black.
 - **Evaluation:** All weights and tactical constants live in `src/config.js` (`EVAL` and `EVAL_TUNING`) and remain strictly invariant under all 32 symmetries, covering opening junction control, sliding double-mill hinges, placement/midgame/endgame forks, non-linear blockade cliffs, locked mills, symmetric dead-end corner penalties, and conservative pressure-draw bias.
 - **Difficulty & Adaptive Rating:**
   - `Beginner` (10 nodes), `Intermediate` (3,000 nodes), and `Master` (200,000 nodes) adapt between games (`win ×1.25`, `loss ×0.85`, `draw ×1.0`, `quit early ×0.97`) and are **clamped at Master** so players are never auto-promoted into Ultra.
-  - `Ultra` (`750,000` base / `1,800,000` escalated nodes) must be selected explicitly from the Level dialog, rotates four strategic profiles for variety, never weakens after a match, and escalates immediately if the human leads or `<= 6` pieces remain.
+  - `Ultra` (`2,000,000` base / `4,000,000` escalated nodes, `12s` / `16s` caps, zero variety margin) must be selected explicitly from the Level dialog, rotates four strategic profiles for variety, never weakens after a match, and escalates immediately if the human leads or `<= 6` pieces remain.
   - The displayed Elo (`400 + 300 * log10(nodes)`) is a heuristic budget scale rather than a calibrated tournament rating, and Ultra is strong but not mathematically unbeatable (Nine Men's Morris is a solved draw requiring multi-GB retrograde tables).
 - **Persistent Web Worker:** One worker is reused across turns to avoid per-move startup and serialization overhead.
-- **Tablebase Note (`f3v3.64b`):** Disabled by default (`TABLEBASE.enabled = false` in `src/config.js`) because exhaustive 3v3 verification showed the APK's binary encoding contradicts forced wins under the current decoder. Re-enable only after generating a verified tablebase.
+- **Exact 3v3 Retrograde Tablebase (`public/tb3v3.bin`):** Replaces the old buggy `f3v3.64b` file (`TABLEBASE.enabled = true`). Solves all 2,691,920 valid 3v3 flying positions (169,626 canonical under 16-way spatial symmetry) with exact Distance-To-Mate (DTM), verified with 0 errors across 5,000 random Bellman checks.

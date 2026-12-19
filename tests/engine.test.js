@@ -1,9 +1,13 @@
+import fs from 'node:fs';
 import assert from 'node:assert/strict';
 import { createState, legalMoves, applyMove, undoMove, canonicalPosition, canonicalPositionKey } from '../src/engine/rules.js';
+import { computeZobrist, packHash } from '../src/engine/zobrist.js';
+import { TranspositionTable, TT_EXACT, packMove, unpackMove } from '../src/engine/tt.js';
 import { evaluate } from '../src/engine/evaluate.js';
 import { findBestMove } from '../src/engine/search.js';
 import { nearestLevelIndex, clampNodes } from '../src/engine/rating.js';
 import { SYMMETRIES, WHITE, BLACK, EMPTY, POINT_COUNT } from '../src/engine/board.js';
+import { parseTablebase, lookupTablebase } from '../src/engine/tablebase.js';
 import { ULTRA, ULTRA_PROFILES, TABLEBASE } from '../src/config.js';
 
 function swapColors(s) {
@@ -24,12 +28,15 @@ function applySym(s, sym, doSwap) {
   return { board, hand: src.hand.slice(), onBoard: src.onBoard.slice(), turn: src.turn, quiet: src.quiet };
 }
 
-// 1. Tablebase is disabled by default so corrupted f3v3.64b cannot hurt 3v3 play.
-assert.equal(TABLEBASE.enabled, false, 'TABLEBASE.enabled should default to false');
+// 1. Verified exact 3v3 retrograde tablebase is enabled and intact.
+assert.equal(TABLEBASE.enabled, true, 'TABLEBASE.enabled should default to true');
+const tbRaw = fs.readFileSync(new URL('../public/tb3v3.bin', import.meta.url));
+const tb = parseTablebase(tbRaw.buffer.slice(tbRaw.byteOffset, tbRaw.byteOffset + tbRaw.byteLength));
+assert.equal(tb.count, 103154, 'Expected 103,154 canonical entries in tb3v3.bin');
 
 // 2. Adaptive play never auto-promotes into Ultra.
 assert.equal(nearestLevelIndex(200000), 2, 'Master budget should stay on Master');
-assert.equal(nearestLevelIndex(750000), 2, 'High adaptive budget should never auto-select Ultra');
+assert.equal(nearestLevelIndex(2000000), 2, 'High adaptive budget should never auto-select Ultra');
 assert.equal(clampNodes(500000), 200000, 'Adaptive clamp must cap at Master');
 assert.equal(ULTRA.levelIndex, 3);
 
@@ -40,6 +47,7 @@ s.onBoard = [0, 6, 5];
 s.turn = WHITE;
 [0, 2, 4, 9, 11, 16].forEach((p) => (s.board[p] = WHITE));
 [1, 5, 13, 18, 22].forEach((p) => (s.board[p] = BLACK));
+[s.zHi, s.zLo] = computeZobrist(s);
 
 const baseKey = canonicalPositionKey(s);
 const baseEval = evaluate(s, ULTRA_PROFILES[0].weights);
@@ -51,10 +59,23 @@ for (let doSwap = 0; doSwap < 2; doSwap++) {
   }
 }
 
-// 4. Undo round-trip preserves exact board state across all legal moves.
+// 4. Incremental Zobrist hash matches full recomputation after every move & undo.
+const sZ = createState();
+for (const m of legalMoves(sZ)) {
+  const undo = applyMove(sZ, m);
+  const [hi, lo] = computeZobrist(sZ);
+  assert.equal(sZ.zHi, hi, 'zHi mismatch after applyMove');
+  assert.equal(sZ.zLo, lo, 'zLo mismatch after applyMove');
+  undoMove(sZ, undo);
+  const [uhi, ulo] = computeZobrist(sZ);
+  assert.equal(sZ.zHi, uhi, 'zHi mismatch after undoMove');
+  assert.equal(sZ.zLo, ulo, 'zLo mismatch after undoMove');
+}
 const snap = JSON.stringify(s);
 for (const m of legalMoves(s)) {
   const undo = applyMove(s, m);
+  const [hi, lo] = computeZobrist(s);
+  assert.equal(packHash(s.zHi, s.zLo), packHash(hi, lo), 'midgame Zobrist mismatch');
   undoMove(s, undo);
   assert.equal(JSON.stringify(s), snap, `undo mismatch on ${JSON.stringify(m)}`);
 }
@@ -66,16 +87,47 @@ sHinge.onBoard = [0, 5, 5];
 sHinge.turn = WHITE;
 [0, 1, 2, 8, 10].forEach((p) => (sHinge.board[p] = WHITE));
 [4, 5, 6, 18, 20].forEach((p) => (sHinge.board[p] = BLACK));
+[sHinge.zHi, sHinge.zLo] = computeZobrist(sHinge);
 assert.ok(evaluate(sHinge, ULTRA_PROFILES[0].weights) > 200, 'Expected strong double-mill hinge score');
 
-// 6. Forced 3v3 1-ply win is found cleanly without tablebase interference.
+// 6. Forced 3v3 1-ply win is found cleanly.
 const s3v3 = createState();
 s3v3.hand = [0, 0, 0];
 s3v3.onBoard = [0, 3, 3];
 s3v3.turn = WHITE;
 [0, 1, 9].forEach((p) => (s3v3.board[p] = WHITE));
 [4, 13, 22].forEach((p) => (s3v3.board[p] = BLACK));
-const r3 = findBestMove(s3v3, { maxNodes: 20000, ultra: true, variety: false });
+[s3v3.zHi, s3v3.zLo] = computeZobrist(s3v3);
+assert.equal(lookupTablebase(tb, s3v3).dtm, 1, 'Expected exact DTM=1 win in 3v3');
+const r3 = findBestMove(s3v3, { maxNodes: 20000, tablebase: tb, ultra: true, variety: false });
 assert.ok(r3 && r3.move.remove >= 0 && r3.score > 29000, 'Expected forced 3v3 winning capture');
 
-console.log('ALL ENGINE TESTS PASSED (symmetry 32x, ring-swap eval, undo, Ultra guard, hinge, 3v3 win)');
+
+
+// 7. Flat typed-array TranspositionTable & packed move round-trip.
+const tt = new TranspositionTable(10);
+const pm = { from: 4, to: 11, remove: 22 };
+assert.deepEqual(unpackMove(packMove(pm)), pm, 'packMove/unpackMove mismatch');
+tt.store(123456789, 5, 42.5, TT_EXACT, pm);
+const idx = tt.probe(123456789);
+assert.ok(idx >= 0 && tt.depths[idx] === 5 && tt.scores[idx] === 42.5 && tt.flags[idx] === TT_EXACT, 'TT probe mismatch');
+tt.clear();
+assert.equal(tt.probe(123456789), -1, 'TT clear should empty table');
+
+// 8. Incremental 24-bit bitboard masks match board after applyMove & undoMove.
+const sB = createState();
+for (const m of legalMoves(sB)) {
+  const u = applyMove(sB, m);
+  let wm = 0, bm = 0;
+  for (let p = 0; p < 24; p++) {
+    if (sB.board[p] === WHITE) wm |= 1 << p;
+    else if (sB.board[p] === BLACK) bm |= 1 << p;
+  }
+  assert.equal(sB.wMask, wm, 'wMask mismatch after applyMove');
+  assert.equal(sB.bMask, bm, 'bMask mismatch after applyMove');
+  undoMove(sB, u);
+  assert.equal(sB.wMask, 0, 'wMask mismatch after undoMove');
+  assert.equal(sB.bMask, 0, 'bMask mismatch after undoMove');
+}
+
+console.log('ALL ENGINE TESTS PASSED (tb3v3 exact DTM, flat TT, bitboard, Zobrist O(1), symmetry 32x, ring-swap eval, undo, Ultra guard, hinge, 3v3 win)');
