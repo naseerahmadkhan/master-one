@@ -1,39 +1,110 @@
-# Master One (React web)
+# Master One - Nine Men's Morris (React + Vite)
 
-Nine Men's Morris against the computer, running 100% offline in the browser with editable pure React/SVG/CSS artwork matching the original Android UI.
+A client-side Nine Men's Morris game with four AI levels, adaptive strength and an AI that studies
+its own losses. Everything runs in the browser; the only network request is the 515 KB endgame
+table (`public/tb3v3.bin`) that is downloaded when the game starts.
 
-## Run & Test
+## Quick start
 
 ```bash
 npm install
-npm run dev      # local dev server (usually http://localhost:5173)
-npm test         # Node engine test suite (symmetry, undo, eval, 3v3)
-npm run build    # static production bundle in dist/
+npm test          # engine, client, attack, book, learning and controller tests (no browser needed)
+npm run dev       # play it
+npm run build     # production build (VITE_BASE=/sub/folder/ npm run build for a sub-folder host)
 ```
 
-## Layout
+## Levels and adaptive strength
 
-```text
-index.html, vite.config.js, package.json
-src/main.jsx, App.jsx, styles.css
-src/config.js              levels, rating, evaluation weights & tuning, pacing, tablebase toggle
-src/engine/                board, zobrist, tt, rules, evaluate, search, rating, tablebase, persistent worker
-src/storage/               localStorage budget persistence & cross-game exp/var learning
-src/game/                  useMorrisGame controller & humanize pacing helpers
-src/components/            Board, PieceCounter, ThinkingGear, dialogs & SVG/CSS artwork
-src/screens/               SplashScreen, GameScreen
-tests/engine.test.js       automated engine invariants & regression checks
+| Level | Search budget | Notes |
+|---|---|---|
+| Beginner | 10 nodes | one-move lookahead, no variety |
+| Intermediate | 3,000 nodes | default for a new player |
+| Master | 200,000 nodes | top of the adaptive range |
+| Ultra | 2,000,000 nodes (4,000,000 when behind) | rotating personalities, selected explicitly |
+
+* **Adaptive play** changes the saved node budget after every game: a player win multiplies it by
+  1.6, an engine win by 0.65, and a run of the same result accelerates the step (five straight wins
+  take Intermediate to Master). Draws reset the streak.
+* **Ultra is a mode, not a rating.** Choosing it, or playing it, never changes the saved adaptive
+  rating or the win/loss streak, and adaptation can never move a player into Ultra.
+* Ultra is the strongest level but **not unbeatable**: Nine Men's Morris is a draw with perfect play.
+
+### Ultra's attacking style (all values in `config.js`, measured at equal nodes)
+
+* **Five personalities**, one picked per game: Apex Hunter, Junction Striker, Mobility Squeeze, Double-Mill
+  Builder and Shadow Assassin (the sharpest: heavy weight on live threats and mills; as strong as Hunter).
+* **Pressure tie-break** (`ULTRA.attackBias`): among moves the search rates as equal, it prefers the ones that
+  leave more threats and mills, instead of choosing at random. Moves stay varied (softmax, not "always the top one").
+* **Tie window** (`ULTRA.baseVarietyMargin = 8` points): a window of 4-12 is equally strong, 25 is clearly weaker.
+* **Draw contempt is OFF** (`ULTRA.contempt = 0`): 25 changed nothing and 70 lost 8-22 without reducing draws.
+  The draws come from genuinely balanced positions, not from the engine choosing to repeat.
+* Attack settings switch off automatically once Ultra is behind, so it plays for safety when it must.
+
+## Opening book (`public/opening-book.json`, `src/engine/openingBook.js`)
+
+Ultra answers its first two stones (in either colour) from a book built offline by deep search
+(300,000 nodes per position, 167 positions, 22 KB). For each position the book keeps every move the search
+verified as within 12 points of the best, and Ultra picks among them with a weight made of:
+
+1. the attacking **pressure** the move leaves behind,
+2. its **trap** potential: the share of the human's replies that would be mistakes (chances to win stones),
+3. Ultra's own **results** with that line, stored in `localStorage`: a line that lost becomes rarer,
+   a line that won becomes more common, and a line marked as a mistake by the post-game analysis is never played.
+
+The book is used only by Ultra, only while placing stones and only while Ultra is not behind. Rebuild or deepen it with
+`npm run book` (depth 2) or `node tools/build-opening-book.mjs --depth 3 --nodes 300000` (about x45 slower per
+extra level; resumable, run it again to continue). Without the file the game simply searches every move.
+
+## How the AI works (`src/engine`)
+
+* `search.js` - iterative-deepening principal-variation search with aspiration windows, a
+  transposition table, killer/history move ordering, capped quiescence, repetition handling and
+  symmetry-aware root move grouping. Late-move reductions exist but are **off** (`SEARCH.lateMoveReductions`):
+  they were no stronger and made results depend on table contents.
+* `evaluate.js` - material, mobility, mills, threats/forks, blocked stones, with tunable weights in `config.js`.
+* `tablebase.js` - exact 3-vs-3 flying endgame (verified against an independent solver on all
+  2,691,920 positions). Wins and losses that cannot finish before the 50-ply quiet-move draw are scored as draws.
+* `rules.js`, `board.js`, `zobrist.js`, `tt.js` - bitboard rules, geometry, hashing and the table.
+* `rating.js` - adaptive budget maths.
+
+## Learning from games (`src/storage`, `src/engine/analysis.js`)
+
+1. **During play** each position the engine reached gets a small bias after a win/loss/draw, so lines
+   that lost are slightly less attractive next time (`learning.js`).
+2. **After a lost game** (Intermediate and up) a background worker re-examines the engine's last 16
+   moves with a much larger search. A move is only called a *mistake* if a clearly better move exists,
+   the verdict survives a second, larger search, and the position was not already hopeless.
+   The position the mistake led to is remembered with a strong penalty (and the better move's position with a
+   small bonus), stored by symmetry-canonical key, so it also applies to rotated/mirrored copies and
+   to transpositions. Corrections are never diluted by later win/loss nudging.
+3. It is a **repair mechanism for known mistakes**, not self-play training: it cannot fix positions the
+   engine has never lost from, and the memory is local to one browser (`localStorage`).
+
+## Reliability (`src/game/engineClient.js`)
+
+Every engine request is answered. If the worker cannot start, throws, crashes or hangs (watchdog =
+search time cap + 8 s) the client falls back to a smaller main-thread search and, as a last resort,
+to any legal move. New Game cancels a running search instead of queueing behind it.
+
+## Project layout
+
+```
+src/
+  engine/   search, evaluation, rules, tablebase, analysis (+ two Web Workers)
+  game/     useMorrisGame (controller), engineClient (worker lifecycle), humanize (think time)
+  storage/  localStorage helpers and learning stores
+  screens/, components/, assets/   React UI, fonts and artwork
+tests/      engine, engineClient, learning and controller tests (controller test runs the real hook
+            with a tiny React stand-in, so no browser or build is needed)
+public/     tb3v3.bin (endgame table), opening-book.json, ic_launcher.png
+tools/      build-opening-book.mjs (offline book generator)
 ```
 
-## AI Engine Overview
+## Deployment notes
 
-- **Pure Algorithm Mode (No Opening Book):** Every move from ply 0 onward is calculated live by the search engine, with placement-phase root symmetry deduplication and randomized symmetric-twin selection so Ultra stays strong and unpredictable without pre-recorded openings.
-- **Search:** Iterative-deepening negamax PVS alpha-beta with aspiration windows, conservative Late Move Reductions (LMR), capped capture-only quiescence search (`maxQuiescePlies = 2`), killer/history heuristics, flying-phase move ordering, unconditional repetition checks, ordered capture-only quiescence, incremental 24-bit bitboard masks (`wMask`/`bMask`), O(1) Zobrist repetition keys, and a zero-GC flat typed-array persistent transposition table (`2^20 = 1,048,576` slots, depth-preferred replacement).
-- **32-Way Symmetry:** Combines Gasser's (1996) 16 board symmetries (rotations, flips, inner/outer ring swap) with color-swap normalization so the `localStorage` experience/variation tables share lessons across White and Black.
-- **Evaluation:** All weights and tactical constants live in `src/config.js` (`EVAL` and `EVAL_TUNING`) and remain strictly invariant under all 32 symmetries, covering opening junction control, sliding double-mill hinges, placement/midgame/endgame forks, non-linear blockade cliffs, locked mills, symmetric dead-end corner penalties, and conservative pressure-draw bias.
-- **Difficulty & Adaptive Rating:**
-  - `Beginner` (10 nodes), `Intermediate` (3,000 nodes), and `Master` (200,000 nodes) adapt between games (`win ×1.25`, `loss ×0.85`, `draw ×1.0`, `quit early ×0.97`) and are **clamped at Master** so players are never auto-promoted into Ultra.
-  - `Ultra` (`2,000,000` base / `4,000,000` escalated nodes, `12s` / `16s` caps, zero variety margin) must be selected explicitly from the Level dialog, rotates four strategic profiles for variety, never weakens after a match, and escalates immediately if the human leads or `<= 6` pieces remain.
-  - The displayed Elo (`400 + 300 * log10(nodes)`) is a heuristic budget scale rather than a calibrated tournament rating, and Ultra is strong but not mathematically unbeatable (Nine Men's Morris is a solved draw requiring multi-GB retrograde tables).
-- **Persistent Web Worker:** One worker is reused across turns to avoid per-move startup and serialization overhead.
-- **Exact 3v3 Retrograde Tablebase (`public/tb3v3.bin`):** Replaces the old buggy `f3v3.64b` file (`TABLEBASE.enabled = true`). Solves all 2,691,920 valid 3v3 flying positions (169,626 canonical under 16-way spatial symmetry) with exact Distance-To-Mate (DTM), verified with 0 errors across 5,000 random Bellman checks.
+* Sub-folder hosting: `VITE_BASE=/games/morris/ npm run build` (keep it an absolute path; the worker
+  downloads `tb3v3.bin` relative to it). If the table cannot be loaded the game still works, the endgame is then
+  played by search and a warning is logged in the console.
+* Browsers need module-worker support (Chrome 80+, Safari 15+, Firefox 114+).
+* The bundled `OCRAEXT.TTF` font ships with Microsoft products - confirm you may redistribute it
+  before publishing publicly.

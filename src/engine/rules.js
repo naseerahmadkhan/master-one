@@ -72,6 +72,7 @@ export function createState() {
   return s;
 }
 
+/** Copy a game state, including its bitboards and hash. */
 export function cloneState(s) {
   const c = {
     board: s.board.slice(),
@@ -97,6 +98,7 @@ export function cloneState(s) {
   return c;
 }
 
+/** Stones a colour still owns: on the board plus in hand. */
 export const totalPieces = (s, color) => s.onBoard[color] + s.hand[color];
 
 // Exact orientation key (used for threefold repetition checks in real play).
@@ -132,6 +134,7 @@ export function canonicalPosition(s) {
   return { key: bestKey + myHand + oppHand, sym: bestSym, swapped: swapColors };
 }
 
+/** String key shared by all 32 symmetric copies of a position. */
 export const canonicalPositionKey = (s) => canonicalPosition(s).key;
 
 function formsMill(board, to, color, from) {
@@ -149,6 +152,7 @@ function formsMill(board, to, color, from) {
   return false;
 }
 
+/** True when the stone on `point` belongs to a completed mill. */
 export function inMill(board, point, color) {
   for (const line of MILLS_BY_POINT[point]) {
     if (board[line[0]] === color && board[line[1]] === color && board[line[2]] === color) {
@@ -169,6 +173,7 @@ function capturable(board, opp) {
   return free.length > 0 ? free : all;
 }
 
+/** A colour flies once it is down to 3 stones with none left in hand. */
 export function isFlying(s, color) {
   return s.hand[color] === 0 && s.onBoard[color] === 3;
 }
@@ -187,6 +192,7 @@ function capturableBit(oppMask) {
   return free.length > 0 ? free : all;
 }
 
+/** All legal moves for the side to move; a mill-forming move carries its `remove` target. */
 export function legalMoves(s) {
   const me = s.turn;
   const opp = other(me);
@@ -298,6 +304,7 @@ export function applyMove(s, m) {
   return undo;
 }
 
+/** Reverse a move made with applyMove, using the record that applyMove returned. */
 export function undoMove(s, undo) {
   const m = undo.m;
   const opp = s.turn;
@@ -321,6 +328,7 @@ export function undoMove(s, undo) {
   }
 }
 
+/** Game status {over, winner, reason}; winner 0 means a draw. */
 export function getResult(s) {
   const me = s.turn;
   const opp = other(me);
@@ -331,9 +339,11 @@ export function getResult(s) {
   return { over: false, winner: 0, reason: '' };
 }
 
+/** True when two moves have the same from, to and remove. */
 export const sameMove = (a, b) =>
   !!a && !!b && a.from === b.from && a.to === b.to && a.remove === b.remove;
 
+/** Rebuild the bitboards from `board` (call after editing a state by hand). */
 export function syncMasks(s) {
   const [w, b] = computeMasks(s.board);
   s.wMask = w;

@@ -1,6 +1,7 @@
 // Persists the engine's search budget (which defines level and rating) in localStorage.
 import { STORAGE_KEYS } from '../config.js';
 
+/** Read the saved adaptive search budget (null when nothing is saved). */
 export async function loadNodes() {
   try {
     const value = window.localStorage.getItem(STORAGE_KEYS.nodes);
@@ -10,6 +11,7 @@ export async function loadNodes() {
   }
 }
 
+/** Save the adaptive search budget. */
 export async function saveNodes(nodes) {
   try {
     window.localStorage.setItem(STORAGE_KEYS.nodes, String(nodes));

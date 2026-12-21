@@ -1,12 +1,16 @@
 /**
- * Game controller hook: handles user taps, runs AI searches in a persistent
- * Web Worker, tracks adaptive ratings (capped at Master unless Ultra is selected
- * explicitly), manages cross-game exp/var learning, and rotates Ultra profiles.
+ * Game controller hook. It owns the game state and wires everything together:
+ *   - player taps  -> pressPoint()
+ *   - engine moves -> engineClient (worker with guaranteed fallbacks, see engineClient.js)
+ *   - adaptive strength -> rating.js (Ultra never changes the saved adaptive rating)
+ *   - learning -> per-game bias/experience, plus post-game mistake analysis in a second worker
+ *   - Ultra personalities -> rotated every game
  */
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { createState, cloneState, legalMoves, applyMove, getResult, positionKey, canonicalPositionKey, totalPieces } from '../engine/rules.js';
 import { findBestMove } from '../engine/search.js';
 import { loadTablebase } from '../engine/tablebase.js';
+import { createEngineClient } from './engineClient.js';
 import { WHITE, BLACK, EMPTY, other } from '../engine/board.js';
 import { initialNodes, nearestLevelIndex, nextStreak, nodesAfterGame, nodesForLevel, ratingFromNodes } from '../engine/rating.js';
 import { loadNodes, saveNodes } from '../storage/storage.js';
@@ -17,8 +21,12 @@ import {
   loadVariations,
   saveVariations,
   applyVariationLearning,
+  applyCorrections,
+  loadBookStats,
+  saveBookStats,
+  recordBookResult,
 } from '../storage/learning.js';
-import { EVAL, RULES, SEARCH, TABLEBASE, ULTRA, ULTRA_PROFILES } from '../config.js';
+import { BOOK, EVAL, LEARNING, RULES, SEARCH, TABLEBASE, ULTRA, ULTRA_PROFILES } from '../config.js';
 import { thinkTime, slideTime } from './humanize.js';
 
 const newGameId = () => String(Date.now()) + Math.random();
@@ -48,6 +56,10 @@ function freshGame() {
   };
 }
 
+/**
+ * React hook returning { game, actions }: board state, thinking flag, rating and the
+ * handlers for taps, New Game and level changes.
+ */
 export default function useMorrisGame() {
   const [game, setGame] = useState(() => ({
     ...freshGame(),
@@ -65,9 +77,11 @@ export default function useMorrisGame() {
   const ultraProfileIdxRef = useRef(pickNextProfileIndex(-1));
   const timers = useRef([]);
   const streakRef = useRef(0); // consecutive player wins (+) or engine wins (-) for adaptive play
-  const workerRef = useRef(null);
-  const workerReqRef = useRef(0);
-  const workerHandlersRef = useRef(new Map());
+  const bookStatsRef = useRef(new Map()); // how Ultra's own opening lines have fared (localStorage)
+  const clientRef = useRef(null); // engine client (worker + fallbacks), created on first use
+  const enginePliesRef = useRef([]); // { state (before the move), move } for each engine move this game
+  const analysisWorkerRef = useRef(null); // background mistake analysis of a lost game
+  const analysisJobRef = useRef(0);
 
   const commit = useCallback((patch) => {
     ref.current = { ...ref.current, ...patch };
@@ -85,28 +99,83 @@ export default function useMorrisGame() {
     timers.current = [];
   };
 
-  const terminateWorker = () => {
-    if (workerRef.current) {
-      workerRef.current.terminate();
-      workerRef.current = null;
+  /** Main-thread search used only when the worker fails (smaller budget so the UI stays usable). */
+  const runInlineSearch = async (request) => {
+    if (TABLEBASE.enabled && !tablebaseRef.current) {
+      tablebaseRef.current = await loadTablebase(TABLEBASE.url);
     }
-    workerHandlersRef.current.clear();
+    return findBestMove(request.state, {
+      maxNodes: Math.min(request.maxNodes, 200000),
+      maxMs: Math.min(request.maxMs, 3000),
+      ultra: request.ultra,
+      evalWeights: request.evalWeights,
+      variety: request.variety,
+      varietyMargin: request.varietyMargin,
+      attackBias: request.attackBias,
+      contempt: request.contempt,
+      history: new Map(request.historyEntries),
+      experience: new Map(request.expEntries),
+      variations: new Map(request.varEntries),
+      tablebase: TABLEBASE.enabled ? tablebaseRef.current : null,
+    });
   };
 
-  const ensureWorker = () => {
-    if (workerRef.current) return workerRef.current;
-    const worker = new Worker(new URL('../engine/engine.worker.js', import.meta.url), { type: 'module' });
+  /** Absolute last resort: any legal move, so the game can never stay stuck on "thinking". */
+  const pickAnyLegalMove = (request) => {
+    const moves = legalMoves(request.state);
+    const move = moves[Math.floor(Math.random() * moves.length)];
+    return { move, score: 0, depth: 0, nodes: 0, moveCount: moves.length, forced: true, candidates: 1, rootKey: null };
+  };
+
+  const getClient = () => {
+    if (!clientRef.current) {
+      clientRef.current = createEngineClient({
+        createWorker: () => new Worker(new URL('../engine/engine.worker.js', import.meta.url), { type: 'module' }),
+        runInline: runInlineSearch,
+        lastResort: pickAnyLegalMove,
+      });
+    }
+    return clientRef.current;
+  };
+
+  const stopAnalysis = () => {
+    if (analysisWorkerRef.current) {
+      analysisWorkerRef.current.terminate();
+      analysisWorkerRef.current = null;
+    }
+  };
+
+  /**
+   * Study the engine's moves from a game it lost and remember the real mistakes.
+   * Runs in its own worker, so the next game's engine moves are never delayed by it.
+   */
+  const startAnalysis = (plies) => {
+    if (!LEARNING.analysisEnabled || plies.length === 0) return;
+    stopAnalysis(); // one analysis at a time; the newest game wins
+    let worker;
+    try {
+      worker = new Worker(new URL('../engine/analysis.worker.js', import.meta.url), { type: 'module' });
+    } catch {
+      return; // learning is a bonus; the game works without it
+    }
+    const jobId = ++analysisJobRef.current;
+    analysisWorkerRef.current = worker;
+    const finish = () => {
+      worker.terminate();
+      if (analysisWorkerRef.current === worker) analysisWorkerRef.current = null;
+    };
     worker.onmessage = (e) => {
-      const { reqId, id, found } = e.data || {};
-      const handler = workerHandlersRef.current.get(reqId);
-      workerHandlersRef.current.delete(reqId);
-      if (handler && id === ref.current.gameId) handler(found);
+      const { id, result, error } = e.data || {};
+      if (id !== jobId || (!result && !error)) return;
+      finish();
+      if (result && applyCorrections(variationsRef.current, result.corrections)) {
+        saveVariations(variationsRef.current);
+        const n = result.mistakes.length;
+        if (n > 0) notify('LEARNED FROM ' + n + (n === 1 ? ' MISTAKE' : ' MISTAKES'));
+      }
     };
-    worker.onerror = () => {
-      terminateWorker();
-    };
-    workerRef.current = worker;
-    return worker;
+    worker.onerror = finish;
+    worker.postMessage({ id: jobId, plies, options: {} });
   };
 
   const buildSearchOptions = (cur) => {
@@ -119,6 +188,9 @@ export default function useMorrisGame() {
         evalWeights: EVAL,
         variety: true,
         varietyMargin: SEARCH.varietyMargin,
+        attackBias: 0,
+        contempt: 0,
+        useBook: false,
         escalated: false,
       };
     }
@@ -137,23 +209,13 @@ export default function useMorrisGame() {
       evalWeights: escalated ? EVAL : profile.weights,
       variety: !escalated,
       varietyMargin: escalated ? 0 : ULTRA.baseVarietyMargin,
+      // Attacking tie-break and draw contempt only while the engine is not behind.
+      attackBias: escalated ? 0 : ULTRA.attackBias,
+      contempt: escalated ? 0 : ULTRA.contempt,
+      // The opening book is for an even game; once Ultra is behind it searches instead.
+      useBook: !escalated && BOOK.enabled,
       escalated,
     };
-  };
-
-  const runFallback = async (gameId, opts, finishWith) => {
-    if (TABLEBASE.enabled && !tablebaseRef.current) {
-      tablebaseRef.current = await loadTablebase(TABLEBASE.url);
-    }
-    if (ref.current.gameId !== gameId) return;
-    const found = findBestMove(ref.current.state, {
-      ...opts,
-      history: repetitions.current,
-      experience: experienceRef.current,
-      variations: variationsRef.current,
-      tablebase: TABLEBASE.enabled ? tablebaseRef.current : null,
-    });
-    finishWith(found);
   };
 
   const startEngine = useCallback(() => {
@@ -165,7 +227,9 @@ export default function useMorrisGame() {
 
     const finishWith = (found) => {
       if (ref.current.gameId !== gameId) return;
-      if (found && found.rootKey && !found.forced) {
+      // Only the normal levels feed the shared experience table. Ultra scores come from other
+      // evaluation weights and would make the lower levels play above their budget.
+      if (!opts.ultra && found && found.rootKey && !found.forced) {
         if (recordExperience(experienceRef.current, found.rootKey, found.score, found.depth)) {
           saveExperience(experienceRef.current);
         }
@@ -177,13 +241,8 @@ export default function useMorrisGame() {
       }, wait);
     };
 
-    try {
-      const worker = ensureWorker();
-      const reqId = ++workerReqRef.current;
-      workerHandlersRef.current.clear();
-      workerHandlersRef.current.set(reqId, finishWith);
-      worker.postMessage({
-        reqId,
+    getClient().request(
+      {
         id: gameId,
         state: cur.state,
         maxNodes: opts.maxNodes,
@@ -192,13 +251,16 @@ export default function useMorrisGame() {
         evalWeights: opts.evalWeights,
         variety: opts.variety,
         varietyMargin: opts.varietyMargin,
+        attackBias: opts.attackBias,
+        contempt: opts.contempt,
+        useBook: opts.useBook,
+        bookEntries: opts.useBook ? Array.from(bookStatsRef.current.entries()) : [],
         historyEntries: Array.from(repetitions.current.entries()),
         expEntries: Array.from(experienceRef.current.entries()),
         varEntries: Array.from(variationsRef.current.entries()),
-      });
-    } catch {
-      later(() => runFallback(gameId, opts, finishWith), 60);
-    }
+      },
+      finishWith,
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commit]);
 
@@ -207,22 +269,39 @@ export default function useMorrisGame() {
     const outcome = result.winner === 0 ? 'draw' : result.winner === cur.human ? 'userWin' : 'engineWin';
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
 
-    // Adaptive play only updates non-Ultra tiers; Ultra stays at its configured floor.
-    streakRef.current = nextStreak(streakRef.current, outcome);
-    const nodes = isUltra ? Math.max(ULTRA.baseNodes, cur.nodes) : nodesAfterGame(cur.nodes, outcome, streakRef.current);
+    // Adaptive play only moves the budget of the normal levels. Ultra games neither change it nor
+    // count toward the win/loss streak, and the saved adaptive rating is left alone.
+    let nodes = cur.nodes;
+    if (!isUltra) {
+      streakRef.current = nextStreak(streakRef.current, outcome);
+      nodes = nodesAfterGame(cur.nodes, outcome, streakRef.current);
+      saveNodes(nodes);
+    }
     commit({ nodes, levelIndex: isUltra ? ULTRA.levelIndex : nearestLevelIndex(nodes) });
-    saveNodes(nodes);
 
     if (applyVariationLearning(variationsRef.current, enginePositionsRef.current, outcome)) {
       saveVariations(variationsRef.current);
     }
     saveExperience(experienceRef.current);
 
+    // Ultra's opening lines: remember how this game went for the first stones it placed, so lines
+    // that lost become rarer and lines that won become more common.
+    if (isUltra && recordBookResult(bookStatsRef.current, enginePositionsRef.current.slice(0, BOOK.recordPlies), outcome)) {
+      saveBookStats(bookStatsRef.current);
+    }
+
+    // Learn from the loss: find the engine's real mistakes and remember them (Beginner games are
+    // skipped - almost every move there is a mistake and the analysis would only burn battery).
+    if (LEARNING.analyzeOutcomes.includes(outcome) && cur.levelIndex >= LEARNING.analysisMinLevel) {
+      startAnalysis(enginePliesRef.current.slice());
+    }
+
     notify('GAME OVER!  RATING: ' + ratingFromNodes(nodes) + ' ELO');
   };
 
   const playMove = (move, byEngine) => {
     const cur = ref.current;
+    if (byEngine) enginePliesRef.current.push({ state: cur.state, move }); // position BEFORE the move
     const s = cloneState(cur.state);
     applyMove(s, move);
 
@@ -302,10 +381,12 @@ export default function useMorrisGame() {
       nodes = nodesAfterGame(nodes, 'abandoned');
       saveNodes(nodes);
     }
-    workerHandlersRef.current.clear();
+    // Abandon a search that is still running instead of queueing the next game behind it.
+    if (cur.thinking) getClient().cancel();
     clearTimers();
     repetitions.current = new Map();
     enginePositionsRef.current = [];
+    enginePliesRef.current = [];
     ultraProfileIdxRef.current = pickNextProfileIndex(ultraProfileIdxRef.current);
     const fresh = freshGame();
     commit({
@@ -330,7 +411,8 @@ export default function useMorrisGame() {
       ultraProfileIdxRef.current = pickNextProfileIndex(ultraProfileIdxRef.current);
     }
     commit({ levelIndex: index, nodes, ultraEscalated: false });
-    saveNodes(nodes);
+    // Ultra is a mode, not a rating: picking it must not overwrite the player's saved adaptive level.
+    if (!isUltra) saveNodes(nodes);
     if (isUltra) {
       const profile = ULTRA_PROFILES[ultraProfileIdxRef.current];
       notify('ULTRA (' + ratingFromNodes(nodes) + ' ELO) · ' + profile.label);
@@ -343,16 +425,19 @@ export default function useMorrisGame() {
     let alive = true;
     experienceRef.current = loadExperience();
     variationsRef.current = loadVariations();
+    bookStatsRef.current = loadBookStats();
     loadNodes().then((saved) => {
       if (!alive) return;
       const nodes = saved ? initialNodes(saved) : ref.current.nodes;
       commit({ nodes, levelIndex: nearestLevelIndex(nodes) });
       notify('RATING: ' + ratingFromNodes(nodes) + ' ELO');
+      // Start the engine only now, so its first move (player is Black) uses the saved rating.
+      if (ref.current.human !== WHITE) startEngine();
     });
-    if (ref.current.human !== WHITE) startEngine();
     return () => {
       alive = false;
-      terminateWorker();
+      if (clientRef.current) clientRef.current.dispose();
+      stopAnalysis();
       clearTimers();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

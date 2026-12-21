@@ -23,11 +23,20 @@ function makeTable(len) {
   return arr;
 }
 
+/**
+ * Random hash keys (high/low 32-bit halves) for stones, hands and side to move.
+ * A fixed seed makes every hash reproducible between runs.
+ */
 export const Z_PIECE_HI = [null, makeTable(POINT_COUNT), makeTable(POINT_COUNT)];
+/** Low halves of the stone keys. */
 export const Z_PIECE_LO = [null, makeTable(POINT_COUNT), makeTable(POINT_COUNT)];
+/** High halves of the in-hand keys. */
 export const Z_HAND_HI = [null, makeTable(10), makeTable(10)];
+/** Low halves of the in-hand keys. */
 export const Z_HAND_LO = [null, makeTable(10), makeTable(10)];
+/** High half of the side-to-move key. */
 export const Z_TURN_HI = nextRand();
+/** Low half of the side-to-move key. */
 export const Z_TURN_LO = nextRand();
 
 const SHIFT_21 = 2097152; // 2^21

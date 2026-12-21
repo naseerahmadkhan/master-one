@@ -5,15 +5,20 @@
  */
 
 export const TT_EMPTY = 0;
+/** Stored score is exact. */
 export const TT_EXACT = 1;
+/** Stored score is a lower bound (a cutoff happened). */
 export const TT_LOWER = 2;
+/** Stored score is an upper bound (no move beat alpha). */
 export const TT_UPPER = 3;
 
+/** Pack a move into one integer so it fits a typed array. */
 export function packMove(m) {
   if (!m) return -1;
   return (m.from + 1) | (m.to << 5) | ((m.remove + 1) << 10);
 }
 
+/** Inverse of packMove. */
 export function unpackMove(code) {
   if (code < 0) return null;
   return {
@@ -23,10 +28,12 @@ export function unpackMove(code) {
   };
 }
 
+/** True when a packed code stands for the given move. */
 export function samePackedMove(m, code) {
   return code >= 0 && packMove(m) === code;
 }
 
+/** Flat typed-array transposition table with depth-preferred replacement; one table is reused across a game's searches. */
 export class TranspositionTable {
   /**
    * @param {number} [power=20] - Power of 2 slot count (default 2^20 = 1,048,576 entries).

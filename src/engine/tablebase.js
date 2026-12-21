@@ -46,17 +46,32 @@ export function parseTablebase(arrayBuffer) {
   return { count, keys, vals, size: count };
 }
 
+const EMPTY_TABLEBASE = () => ({ count: 0, keys: new Uint32Array(0), vals: new Int8Array(0), size: 0 });
+
+/**
+ * Download and parse the endgame table. Never throws: on any failure the engine simply plays
+ * the endgame by search, but the problem is logged so a wrong base path is easy to notice.
+ * @param {string} url
+ */
 export async function loadTablebase(url = '/tb3v3.bin') {
   try {
     const res = await fetch(url);
-    if (!res.ok) return { count: 0, keys: new Uint32Array(0), vals: new Int8Array(0), size: 0 };
-    const buf = await res.arrayBuffer();
-    return parseTablebase(buf);
-  } catch {
-    return { count: 0, keys: new Uint32Array(0), vals: new Int8Array(0), size: 0 };
+    if (!res.ok) {
+      console.warn(`[tablebase] ${url} returned HTTP ${res.status}; endgame table disabled`);
+      return EMPTY_TABLEBASE();
+    }
+    const table = parseTablebase(await res.arrayBuffer());
+    if (table.count === 0) {
+      console.warn(`[tablebase] ${url} is not a valid tb3v3.bin (wrong size?); endgame table disabled`);
+    }
+    return table;
+  } catch (err) {
+    console.warn('[tablebase] download failed; endgame table disabled', err);
+    return EMPTY_TABLEBASE();
   }
 }
 
+/** True for positions the table covers: three stones each and none in hand. */
 export function is3v3Endgame(s) {
   return s.hand[1] === 0 && s.hand[2] === 0 && s.onBoard[1] === 3 && s.onBoard[2] === 3;
 }

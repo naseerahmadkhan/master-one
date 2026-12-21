@@ -19,6 +19,7 @@ import {
 import { packHash, computeZobrist } from './zobrist.js';
 import { TranspositionTable, TT_EXACT, TT_LOWER, TT_UPPER, unpackMove, samePackedMove } from './tt.js';
 import { evaluate } from './evaluate.js';
+import { bookLookup } from './openingBook.js';
 import { MILLS_BY_POINT, JUNCTIONS, other } from './board.js';
 import { lookupTablebase } from './tablebase.js';
 import { EVAL, SEARCH, RULES, TABLEBASE } from '../config.js';
@@ -162,6 +163,13 @@ export function findBestMove(state, options = {}) {
   const ultra = Boolean(options.ultra);
   const evalWeights = options.evalWeights || EVAL;
   const variety = options.variety !== false;
+  // Contempt: how many points a DRAW is worth less than an equal position to the engine. A small
+  // value (about 0.2 of a piece) makes it decline safe repetitions and keep attacking when it is not
+  // worse; 0 means draws are scored as exactly 0 (the old behaviour).
+  const contempt = options.contempt || 0;
+  // Pressure tie-break temperature: among moves the search rates as equal, prefer the ones that
+  // leave the best attacking structure (threats, two-in-a-row, mills). 0 = pick at random.
+  const attackBias = options.attackBias || 0;
   const repetition = options.repetition !== false;
   const margin = options.varietyMargin === undefined ? SEARCH.varietyMargin : options.varietyMargin;
   const maxQuiesce = options.maxQuiescePlies === undefined ? SEARCH.maxQuiescePlies : options.maxQuiescePlies;
@@ -292,16 +300,22 @@ export function findBestMove(state, options = {}) {
     return alpha;
   }
 
+  /** Value of a draw for the side to move at `ply` (the root side is on the move at even plies). */
+  function drawScore(ply) {
+    if (contempt === 0) return 0;
+    return ply & 1 ? contempt : -contempt;
+  }
+
   function negamax(depth, alpha, beta, ply) {
     if (repetition) {
       const zKey = packHash(s.zHi, s.zLo);
       if (path.has(zKey)) {
         nodes++;
-        return 0;
+        return drawScore(ply);
       }
       if (historyZKeys.size > 0 && historyZKeys.has(zKey)) {
         nodes++;
-        return 0;
+        return drawScore(ply);
       }
       path.add(zKey);
       try {
@@ -319,11 +333,14 @@ export function findBestMove(state, options = {}) {
     if (canAbort && (nodes & SEARCH.timeCheckMask) === 0 && Date.now() - startTime > maxMs) throw ABORT;
 
     if (totalPieces(s, s.turn) < 3) return -WIN + ply;
-    if (s.quiet >= RULES.quietPliesForDraw) return 0;
+    if (s.quiet >= RULES.quietPliesForDraw) return drawScore(ply);
 
     if (tablebase) {
       const tb = lookupTablebase(tablebase, s);
-      if (tb) return tablebaseScore(tb.dtm, ply, s.quiet);
+      if (tb) {
+        const exact = tablebaseScore(tb.dtm, ply, s.quiet);
+        return exact === 0 ? drawScore(ply) : exact;
+      }
     }
 
     if (depth <= 0) {
@@ -417,6 +434,12 @@ export function findBestMove(state, options = {}) {
     return { move: rootMoves[0], score: 0, depth: 0, nodes: 0, moveCount: 1, forced: true, candidates: 1, rootKey };
   }
 
+  // Opening book: while stones are still being placed, a known position is answered instantly.
+  if (options.book && s.hand[s.turn] > 0) {
+    const hit = bookLookup(options.book, s, rootMoves, rootKey, { stats: options.bookStats, variations, random });
+    if (hit) return hit;
+  }
+
   shuffle(rootMoves, random);
 
   // Placement moves that only differ by a board symmetry are searched once; the twins are kept
@@ -483,8 +506,32 @@ export function findBestMove(state, options = {}) {
     if (depth >= minDepth && nodes >= maxNodes) break;
   }
 
+  // Pressure of a move = how threatening the position it leaves is, measured with the evaluation's
+  // attacking terms only (material is zeroed: the search already judged the candidates equal).
+  const pressureWeights = { ...evalWeights, material: 0 };
+  function pickByPressure(pool, order, bestMove) {
+    const unique = [...new Set(pool)];
+    if (unique.length === 1) return unique[0];
+    const scored = unique.map((m) => {
+      const undo = applyMove(s, m);
+      const pressure = -evaluate(s, pressureWeights); // opponent is to move after m, so negate
+      undoMove(s, undo);
+      return { m, pressure };
+    });
+    const top = Math.max(...scored.map((x) => x.pressure));
+    // softmax over pressure; the search's own best move keeps a small extra weight
+    const weights = scored.map((x) => Math.exp((x.pressure - top) / attackBias) * (x.m === bestMove ? 1.5 : 1));
+    let roll = random() * weights.reduce((a, b) => a + b, 0);
+    for (let i = 0; i < scored.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) return scored[i].m;
+    }
+    return scored[scored.length - 1].m;
+  }
+
   let chosen = best.move;
   let candidates = 1;
+  let alternatives = [best.move]; // moves the search verified as equal to the best (within `margin`)
   if (variety && margin > 0 && best.depth >= 2 && Math.abs(best.score) < WIN - 100) {
     s = cloneState(state);
     path.clear();
@@ -508,7 +555,8 @@ export function findBestMove(state, options = {}) {
     } catch (e) {
       if (e !== ABORT) throw e;
     }
-    chosen = pool[Math.floor(random() * pool.length)];
+    alternatives = [...new Set(pool)];
+    chosen = attackBias > 0 ? pickByPressure(pool, order, best.move) : pool[Math.floor(random() * pool.length)];
   }
   const twins = symTwins.get(chosen);
   if (twins && twins.length > 1) {
@@ -523,6 +571,7 @@ export function findBestMove(state, options = {}) {
     moveCount: rootMoves.length,
     forced: false,
     candidates,
+    alternatives,
     rootKey,
   };
 }

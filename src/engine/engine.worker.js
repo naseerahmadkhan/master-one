@@ -6,12 +6,20 @@
 import { findBestMove } from './search.js';
 import { TranspositionTable } from './tt.js';
 import { loadTablebase } from './tablebase.js';
-import { TABLEBASE } from '../config.js';
+import { loadBook } from './openingBook.js';
+import { BOOK, TABLEBASE } from '../config.js';
 
 let cachedTablebasePromise = null;
 let cachedTT = new TranspositionTable(20); // 1,048,576 flat zero-GC slots
 let cachedGameId = null;
 let cachedWeightsSig = '';
+
+let cachedBookPromise = null;
+function ensureBook() {
+  if (!BOOK.enabled) return Promise.resolve(null);
+  if (!cachedBookPromise) cachedBookPromise = loadBook(BOOK.url);
+  return cachedBookPromise;
+}
 
 function ensureTablebase() {
   if (!TABLEBASE.enabled) return Promise.resolve(null);
@@ -22,6 +30,16 @@ function ensureTablebase() {
 }
 
 self.onmessage = async (event) => {
+  const { reqId, id } = event.data;
+  try {
+    await handleSearch(event.data);
+  } catch (error) {
+    // Always answer, so the controller can fall back instead of waiting forever.
+    self.postMessage({ reqId, id, error: String((error && error.message) || error) });
+  }
+};
+
+async function handleSearch(data) {
   const {
     reqId,
     id,
@@ -32,10 +50,14 @@ self.onmessage = async (event) => {
     evalWeights,
     variety,
     varietyMargin,
+    attackBias,
+    contempt,
+    useBook,
+    bookEntries,
     historyEntries,
     expEntries,
     varEntries,
-  } = event.data;
+  } = data;
 
   // Reset persistent TT only when a new game starts or evaluation weights change.
   const weightsSig = JSON.stringify(evalWeights || null);
@@ -49,6 +71,8 @@ self.onmessage = async (event) => {
   const experience = new Map(expEntries || []);
   const variations = new Map(varEntries || []);
   const tablebase = await ensureTablebase();
+  const book = useBook ? await ensureBook() : null;
+  const bookStats = new Map(bookEntries || []);
 
   const found = findBestMove(state, {
     maxNodes,
@@ -57,6 +81,10 @@ self.onmessage = async (event) => {
     evalWeights,
     variety,
     varietyMargin,
+    attackBias,
+    contempt,
+    book,
+    bookStats,
     history,
     experience,
     variations,
@@ -65,4 +93,4 @@ self.onmessage = async (event) => {
   });
 
   self.postMessage({ reqId, id, found });
-};
+}
