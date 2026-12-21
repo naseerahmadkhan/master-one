@@ -96,18 +96,21 @@ button {
   padding-right: clamp(0px, 2vw, 18px);
   font-size: clamp(16px, 3vw, 28px);
   letter-spacing: 0.04em;
+  font-weight: 600;
 }
 
 .welcome-copy {
   font-size: clamp(15px, 2.7vw, 27px);
   line-height: 1.38;
   letter-spacing: 0.02em;
+  font-weight: 600;
 }
 
 .welcome-tagline {
   font-size: clamp(16px, 2.9vw, 28px);
   line-height: 1.36;
   letter-spacing: 0.02em;
+  font-weight: 600;
 }
 
 .welcome-features {
@@ -117,6 +120,7 @@ button {
   font-size: clamp(14px, 2.5vw, 25px);
   line-height: 1.35;
   letter-spacing: 0.02em;
+  font-weight: 600;
 }
 
 /* ===== Game screen (editable gradient replacing brettleer.jpg + 3 columns) ===== */
