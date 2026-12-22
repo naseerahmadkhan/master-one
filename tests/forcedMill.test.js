@@ -133,3 +133,49 @@ const book = parseBook(JSON.parse(fs.readFileSync(new URL('../public/opening-boo
 }
 
 console.log('FORCED-MILL TESTS PASSED (solver = naive on ' + 'random positions, brute-force facts, stored data recomputed, safety data present)');
+
+// ---- 5. forcedMillMoves agrees with canForceMill, and the node limit works -----------------------------------
+{
+  const { forcedMillMoves, canForceMillLimited } = await import('../src/engine/forcedMill.js');
+  let checked = 0;
+  for (let g = 0; g < 120; g++) {
+    const r = rngFrom(g + 500);
+    const s = createState();
+    for (let i = 0, plies = 2 + Math.floor(r() * 9); i < plies && !getResult(s).over; i++) {
+      const mv = legalMoves(s);
+      applyMove(s, mv[Math.floor(r() * mv.length)]);
+    }
+    if (getResult(s).over || s.hand[s.turn] <= 0) continue;
+    for (const n of [1, 2, 3]) {
+      assert.equal(forcedMillMoves(s, n).length > 0, canForceMill(s, n), 'winning-move list is non-empty exactly when a forced mill exists');
+      checked++;
+    }
+  }
+  assert.ok(checked > 200);
+  assert.equal(canForceMillLimited(createState(), 8, 1000), null, 'a tiny node limit must report "unknown", not a wrong answer');
+  assert.equal(canForceMillLimited(createState(), 3, 1_000_000), false, 'a generous limit gives the real answer');
+  clearForcedMillCache();
+}
+// ---- 6. keepsForcedMill: every winning move keeps it; a move that lets the defender mill first never does ----
+{
+  const { forcedMillMoves, keepsForcedMill } = await import('../src/engine/forcedMill.js');
+  let winners = 0;
+  for (let g = 0; g < 100; g++) {
+    const r = rngFrom(g + 900);
+    const s = createState();
+    for (let i = 0, plies = 2 + Math.floor(r() * 9); i < plies && !getResult(s).over; i++) {
+      const mv = legalMoves(s);
+      applyMove(s, mv[Math.floor(r() * mv.length)]);
+    }
+    if (getResult(s).over || s.hand[s.turn] <= 0) continue;
+    for (const n of [2, 3]) {
+      for (const w of forcedMillMoves(s, n)) { assert.equal(keepsForcedMill(s, w.move, n), true, 'a winning move keeps the forced mill'); winners++; }
+      if (!canForceMill(s, n)) {
+        for (const m of legalMoves(s)) assert.equal(keepsForcedMill(s, m, n), false, 'no move keeps a forced mill that does not exist');
+      }
+    }
+  }
+  assert.ok(winners > 20, 'enough winning moves were exercised (' + winners + ')');
+  clearForcedMillCache();
+}
+console.log('FORCED-MILL EXTRA TESTS PASSED (winning moves, node limit, keepsForcedMill)');

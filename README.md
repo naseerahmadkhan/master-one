@@ -85,6 +85,17 @@ Rebuild or deepen it with `npm run book` (depth 2) or `node tools/build-opening-
 3. It is a **repair mechanism for known mistakes**, not self-play training: it cannot fix positions the
    engine has never lost from, and the memory is local to one browser (`localStorage`).
 
+## Experiments you can run (`tools/`)
+
+* `node tools/match.mjs <nodes> <seconds> <firstSeed> '<optionsA JSON>' '<optionsB JSON>'` - engine-vs-engine match with
+  alternating colours; options include `useBook`, `forcedGuided`, `greedyMill`, `attackBias`, `varietyMargin`
+  (see the header of the file). Example (is a forced-mill finder worth building?):
+  `node tools/match.mjs 200000 3000 1 '{"forcedGuided":5,"attackBias":20,"varietyMargin":8}' '{"attackBias":20,"varietyMargin":8}'`
+* `node tools/experiment-missed-forced-mills.mjs --games 300 --engineNodes 200000 --maxK 6 --seconds 3000` - counts how
+  often the engine's move keeps a forced mill that the exact solver finds. Note: a "miss" is not necessarily a mistake
+  (the engine often prefers a stronger plan than taking a mill immediately), so judge ideas by match results.
+* `node tools/build-opening-book.mjs --depth 3 --nodes 300000` - deeper opening book (resumable, hours).
+
 ## Reliability (`src/game/engineClient.js`)
 
 Every engine request is answered. If the worker cannot start, throws, crashes or hangs (watchdog =
