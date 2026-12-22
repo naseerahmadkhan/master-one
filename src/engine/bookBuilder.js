@@ -6,7 +6,8 @@ import { findBestMove } from './search.js';
 import { TranspositionTable } from './tt.js';
 import { applyMove, canonicalPositionKey, cloneState, getResult, legalMoves } from './rules.js';
 import { evaluate } from './evaluate.js';
-import { EVAL } from '../config.js';
+import { trapProfile } from './forcedMill.js';
+import { BOOK, EVAL } from '../config.js';
 
 /** Attacking pressure a move leaves behind (evaluation with material removed; opponent to move, so negated). */
 export function pressureAfter(state, move, weights = EVAL) {
@@ -28,25 +29,12 @@ export function distinctReplies(state) {
 }
 
 /**
- * Trap potential of a position where the OPPONENT is to move: the share of their replies that are
- * mistakes (they leave us at least `gap` points better than their best reply). 0..1.
- */
-export function trapShare(state, { nodes = 1500, gap = 80 } = {}) {
-  const replies = distinctReplies(state).filter((r) => !getResult(r.state).over);
-  if (replies.length < 2) return 0;
-  const scores = replies.map((r) =>
-    findBestMove(r.state, { maxNodes: nodes, maxMs: 2000, variety: false, tt: new TranspositionTable(15) }).score);
-  const worstForUs = Math.min(...scores); // their best reply
-  const mistakes = scores.filter((v) => v - worstForUs >= gap).length;
-  return Math.round((mistakes / scores.length) * 100) / 100;
-}
-
-/**
  * Build the book entry for one position where the engine is to move.
- * @returns {{ key: string, entry: {s: number, c: [string, number, number][]}, replies: {key: string, state: object}[] }}
+ * @returns {{ key: string, entry: {s: number, c: [string, number, number, number, number][]}, replies: {key: string, state: object}[] }}
+ *          Each child is [childKey, pressure, losingReplies, totalReplies, unsafe(0|1)].
  *          `replies` are the distinct positions after the human answers each book move (engine to move again).
  */
-export function expandPosition(state, { nodes = 300000, margin = 12, trapNodes = 1500, evalWeights = EVAL, tt = null } = {}) {
+export function expandPosition(state, { nodes = 300000, margin = 12, trapStones = BOOK.trapStones, safetyStones = BOOK.safetyStones, evalWeights = EVAL, tt = null } = {}) {
   const found = findBestMove(state, {
     maxNodes: nodes, maxMs: 120000, variety: true, varietyMargin: margin, ultra: true, evalWeights,
     tt: tt || new TranspositionTable(20),
@@ -60,7 +48,8 @@ export function expandPosition(state, { nodes = 300000, margin = 12, trapNodes =
     const childKey = canonicalPositionKey(child);
     if (seenChildren.has(childKey)) continue;
     seenChildren.add(childKey);
-    children.push([childKey, pressureAfter(state, move, evalWeights), trapShare(child, { nodes: trapNodes })]);
+    const profile = trapProfile(child, trapStones, safetyStones);
+    children.push([childKey, pressureAfter(state, move, evalWeights), profile.losing, profile.replies, profile.unsafe ? 1 : 0]);
     for (const r of distinctReplies(child)) {
       if (!getResult(r.state).over && !replies.has(r.key)) replies.set(r.key, { key: r.key, state: r.state });
     }

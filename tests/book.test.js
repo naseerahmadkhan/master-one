@@ -6,6 +6,7 @@ import { findBestMove } from '../src/engine/search.js';
 import { judgeMove } from '../src/engine/analysis.js';
 import { applyMove, canonicalPositionKey, cloneState, createState, getResult, legalMoves, sameMove } from '../src/engine/rules.js';
 import { recordBookResult } from '../src/storage/learning.js';
+import { BOOK } from '../src/config.js';
 
 // mulberry32: unlike a plain LCG, neighbouring seeds (1, 2, 3, ...) give unrelated first values.
 const rngFrom = (seed) => {
@@ -90,11 +91,11 @@ const multi = (() => {
     const s = createState();
     for (let i = 0; i < (g % 3); i++) { const mv = legalMoves(s); applyMove(s, mv[Math.floor(rand() * mv.length)]); }
     const entry = book.positions.get(canonicalPositionKey(s));
-    if (entry && entry.children.length >= 3) return s;
+    if (entry && entry.children.filter((c) => !c.unsafe).length >= 3) return s;
   }
   return null;
 })();
-assert.ok(multi, 'a booked position with 3+ moves exists');
+assert.ok(multi, 'a booked position with 3+ safe moves exists');
 const shareOf = (state, key, opts) => {
   let n = 0;
   for (let seed = 1; seed <= 400; seed++) {
@@ -106,7 +107,7 @@ const shareOf = (state, key, opts) => {
 {
   const mvs = legalMoves(multi);
   const entry = book.positions.get(canonicalPositionKey(multi));
-  const key = childKeyOf(multi, mvs.find((m) => entry.children.some((c) => c.key === childKeyOf(multi, m))));
+  const key = childKeyOf(multi, mvs.find((m) => entry.children.some((c) => !c.unsafe && c.key === childKeyOf(multi, m))));
   const baseline = shareOf(multi, key, {});
   const stats = new Map();
   for (let i = 0; i < 4; i++) recordBookResult(stats, [key], 'userWin'); // the line lost 4 times
@@ -141,6 +142,46 @@ const shareOf = (state, key, opts) => {
   [9, 11, 13, 15].forEach((p) => (moving.board[p] = 2));
   assert.equal(findBestMove(moving, { ...ASK, book }).fromBook, undefined, 'the book never applies after placement');
   assert.equal(findBestMove(createState(), { ...ASK, book: parseBook(null) }).fromBook, undefined, 'an empty book is ignored');
+}
+
+// ---- 8. White and Black weigh traps differently; unsafe moves are filtered ----------------------------------
+{
+  const childKey = (state, to) => childKeyOf(state, { from: -1, to, remove: -1 });
+  const start = createState();
+  const afterWhite = cloneState(start);
+  applyMove(afterWhite, { from: -1, to: 0, remove: -1 }); // Black to move
+  /** a tiny hand-made book: two equal-pressure moves, one with every reply losing, one with none */
+  const synthetic = (state, a, b, extra = {}) => ({
+    version: 2,
+    meta: {},
+    white: state === start ? { [canonicalPositionKey(state)]: { s: 0, c: [[childKey(state, a), 0, 10, 10, 0], [childKey(state, b), 0, 0, 10, 0]] } } : {},
+    black: state === afterWhite ? { [canonicalPositionKey(state)]: { s: 0, c: [[childKey(state, a), 0, 10, 10, 0], [childKey(state, b), 0, 0, 10, 0]] } } : {},
+    ...extra,
+  });
+  const shareHigh = (state, a, b) => {
+    const bk = parseBook(synthetic(state, a, b));
+    let hits = 0;
+    for (let seed = 1; seed <= 900; seed++) {
+      const f = findBestMove(state, { ...ASK, book: bk, random: rngFrom(seed) });
+      if (childKey(state, f.move.to) === childKey(state, a)) hits++;
+    }
+    return hits / 900;
+  };
+  const white = shareHigh(start, 0, 9); // corner = all replies lose, junction = none
+  const black = shareHigh(afterWhite, 2, 4);
+  assert.ok(BOOK.white.trapBoost > BOOK.black.trapBoost, 'White is configured to chase traps harder than Black');
+  assert.ok(white > black + 0.05, `White favours the trap line more than Black (${white.toFixed(2)} vs ${black.toFixed(2)})`);
+  assert.ok(black > 0.5, 'Black still leans toward its trap line, just less strongly');
+
+  // unsafe flag: the unsafe move is never played while a safe one exists ...
+  const flagged = parseBook({ version: 2, meta: {}, white: { [canonicalPositionKey(start)]: { s: 0, c: [[childKey(start, 0), 99, 10, 10, 1], [childKey(start, 9), 0, 0, 10, 0]] } }, black: {} });
+  for (let seed = 1; seed <= 200; seed++) {
+    const f = findBestMove(start, { ...ASK, book: flagged, random: rngFrom(seed) });
+    assert.equal(childKey(start, f.move.to), childKey(start, 9), 'an unsafe book move must never be chosen when a safe one exists');
+  }
+  // ... but if every move is unsafe the book still answers instead of giving up
+  const allBad = parseBook({ version: 2, meta: {}, white: { [canonicalPositionKey(start)]: { s: 0, c: [[childKey(start, 0), 0, 0, 10, 1], [childKey(start, 9), 0, 0, 10, 1]] } }, black: {} });
+  assert.equal(findBestMove(start, { ...ASK, book: allBad, random: rngFrom(1) }).fromBook, true, 'all-unsafe positions still use the book');
 }
 
 console.log(`BOOK TESTS PASSED (${book.size} positions: coverage, quality, line statistics, corrections, variety, fallbacks)`);

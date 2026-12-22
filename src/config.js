@@ -159,8 +159,13 @@ export const ULTRA_PROFILES = [
 export const BOOK = {
   enabled: true,
   url: BASE_URL + 'opening-book.json',
-  pressureTemp: 20, // softmax temperature (points) for attacking pressure; lower = greedier
-  trapBoost: 1.5, // extra weight for lines where many human replies are mistakes (0..1 share x boost)
+  // Exact forced-mill analysis used when the book is built (see src/engine/forcedMill.js).
+  trapStones: 4, // a reply is a mistake if we can force a mill within this many of our own placements
+  safetyStones: 4, // a book move is unsafe if the opponent can force a mill within this many placements
+  // The two sides play the opening differently. White moves first and attacks: it leans toward lines where
+  // many replies are mistakes. Black defends first (unsafe moves are never booked) and counter-attacks more mildly.
+  white: { pressureTemp: 20, trapBoost: 3 },
+  black: { pressureTemp: 30, trapBoost: 1 },
   avoidBias: -120, // a position with a stored correction at least this negative is never booked
   maxStatEntries: 800, // learned per-line results kept in localStorage
   recordPlies: 8, // only the engine's first N moves of a game update the line statistics

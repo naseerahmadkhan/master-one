@@ -8,7 +8,7 @@ table (`public/tb3v3.bin`) that is downloaded when the game starts.
 
 ```bash
 npm install
-npm test          # engine, client, attack, book, learning and controller tests (no browser needed)
+npm test          # engine, client, attack, book, forced-mill, learning and controller tests (no browser needed)
 npm run dev       # play it
 npm run build     # production build (VITE_BASE=/sub/folder/ npm run build for a sub-folder host)
 ```
@@ -40,20 +40,25 @@ npm run build     # production build (VITE_BASE=/sub/folder/ npm run build for a
   The draws come from genuinely balanced positions, not from the engine choosing to repeat.
 * Attack settings switch off automatically once Ultra is behind, so it plays for safety when it must.
 
-## Opening book (`public/opening-book.json`, `src/engine/openingBook.js`)
+## Opening book (`public/opening-book.json`, `src/engine/openingBook.js`, `src/engine/forcedMill.js`)
 
-Ultra answers its first two stones (in either colour) from a book built offline by deep search
-(300,000 nodes per position, 167 positions, 22 KB). For each position the book keeps every move the search
-verified as within 12 points of the best, and Ultra picks among them with a weight made of:
+Ultra answers its first two stones (in either colour) from a book built offline: 185 positions, 27 KB, searched at
+300,000 nodes each. Every move the search verified as within 12 points of the best is kept, and each one carries
+**exact brute-force data** (`forcedMill.js`, a proof that considers every reply, not an estimate):
 
-1. the attacking **pressure** the move leaves behind,
-2. its **trap** potential: the share of the human's replies that would be mistakes (chances to win stones),
-3. Ultra's own **results** with that line, stored in `localStorage`: a line that lost becomes rarer,
-   a line that won becomes more common, and a line marked as a mistake by the post-game analysis is never played.
+* **Trap value** - the share of the opponent's replies after which we can force a mill within 4 of our own stones
+  (i.e. replies that lose a stone by force).
+* **Safety flag** - the opponent can force a mill against this move within 4 stones. Unsafe moves are never played
+  while a safe one exists. (23% of the moves in the previous, search-only book were unsafe.)
 
-The book is used only by Ultra, only while placing stones and only while Ultra is not behind. Rebuild or deepen it with
-`npm run book` (depth 2) or `node tools/build-opening-book.mjs --depth 3 --nodes 300000` (about x45 slower per
-extra level; resumable, run it again to continue). Without the file the game simply searches every move.
+White (the first player) and Black are configured separately (`BOOK.white`, `BOOK.black`): White leans harder toward
+trap lines (it attacks), Black first keeps only safe replies and counter-attacks more mildly. Among the moves left,
+Ultra chooses by weighted random: attacking pressure x trap value x its own results with the line (stored in
+`localStorage`; lines that lost become rarer, a line marked as a mistake by the post-game analysis is never played).
+
+Limits: "wins a stone" is not "wins the game", the lookahead is 4 stones, and it was measured against engines, not people.
+Rebuild or deepen it with `npm run book` (depth 2) or `node tools/build-opening-book.mjs --depth 3 --nodes 300000`
+(about x45 slower per extra level; resumable). Without the file the game simply searches every move.
 
 ## How the AI works (`src/engine`)
 
@@ -97,7 +102,7 @@ src/
 tests/      engine, engineClient, learning and controller tests (controller test runs the real hook
             with a tiny React stand-in, so no browser or build is needed)
 public/     tb3v3.bin (endgame table), opening-book.json, ic_launcher.png
-tools/      build-opening-book.mjs (offline book generator)
+tools/      build-opening-book.mjs (offline book generator, uses forcedMill.js)
 ```
 
 ## Deployment notes

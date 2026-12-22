@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "book": "node tools/build-opening-book.mjs --depth 2 --nodes 300000",
-    "test": "node tests/engine.test.js && node tests/engineClient.test.js && node tests/attack.test.js && node tests/book.test.js && node tests/learning.test.js && node tests/controller.test.js"
+    "test": "node tests/engine.test.js && node tests/engineClient.test.js && node tests/attack.test.js && node tests/book.test.js && node tests/forcedMill.test.js && node tests/learning.test.js && node tests/controller.test.js"
   },
   "dependencies": {
     "react": "^18.3.1",
