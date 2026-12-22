@@ -22,7 +22,7 @@ import { evaluate } from './evaluate.js';
 import { bookLookup } from './openingBook.js';
 import { MILLS_BY_POINT, JUNCTIONS, other } from './board.js';
 import { lookupTablebase } from './tablebase.js';
-import { EVAL, SEARCH, RULES, TABLEBASE } from '../config.js';
+import { CYBERDEMON, EVAL, SEARCH, RULES, TABLEBASE } from '../config.js';
 
 const WIN = 30000;
 const ABORT = { abort: true };
@@ -161,6 +161,8 @@ export function findBestMove(state, options = {}) {
   const variations = options.variations || null;
   const tablebase = TABLEBASE.enabled ? options.tablebase || null : null;
   const ultra = Boolean(options.ultra);
+  const cliffTieBreak = Boolean(options.cliffTieBreak);
+  const sharpestBook = Boolean(options.sharpestBook);
   const evalWeights = options.evalWeights || EVAL;
   const variety = options.variety !== false;
   // Contempt: how many points a DRAW is worth less than an equal position to the engine. A small
@@ -436,7 +438,7 @@ export function findBestMove(state, options = {}) {
 
   // Opening book: while stones are still being placed, a known position is answered instantly.
   if (options.book && s.hand[s.turn] > 0) {
-    const hit = bookLookup(options.book, s, rootMoves, rootKey, { stats: options.bookStats, variations, random });
+    const hit = bookLookup(options.book, s, rootMoves, rootKey, { stats: options.bookStats, variations, random, sharpest: sharpestBook });
     if (hit) return hit;
   }
 
@@ -529,10 +531,52 @@ export function findBestMove(state, options = {}) {
     return scored[scored.length - 1].m;
   }
 
+  // Practical difficulty tie-break (Cyberdemon): among equally strong moves, pick the one
+  // where the largest share of legal human replies drop by >= cliffDropThreshold points.
+  function pickByCliff(pool, bestMove) {
+    const unique = [...new Set(pool)];
+    if (unique.length === 1) return unique[0];
+    let bestPick = bestMove;
+    let bestRank = -1;
+    let bestPressure = -Infinity;
+    for (const m of unique) {
+      const undo = applyMove(s, m);
+      const pressure = -evaluate(s, pressureWeights);
+      const replies = legalMoves(s);
+      let blunderRate = 0;
+      if (replies.length > 1) {
+        const replyScores = [];
+        for (const r of replies) {
+          const u2 = applyMove(s, r);
+          const sc = -evaluate(s, evalWeights);
+          undoMove(s, u2);
+          replyScores.push(sc);
+        }
+        const bestReply = Math.max(...replyScores);
+        let blunders = 0;
+        for (const sc of replyScores) {
+          if (bestReply - sc >= CYBERDEMON.cliffDropThreshold) blunders++;
+        }
+        blunderRate = blunders / replies.length;
+      }
+      undoMove(s, undo);
+      const isBetter = blunderRate > bestRank + 1e-6
+        || (Math.abs(blunderRate - bestRank) <= 1e-6 && pressure > bestPressure)
+        || (Math.abs(blunderRate - bestRank) <= 1e-6 && Math.abs(pressure - bestPressure) <= 1e-6 && m === bestMove);
+      if (isBetter) {
+        bestPick = m;
+        bestRank = blunderRate;
+        bestPressure = pressure;
+      }
+    }
+    return bestPick;
+  }
+
+  const coldConversion = cliffTieBreak && best.score > CYBERDEMON.coldScoreThreshold;
   let chosen = best.move;
   let candidates = 1;
   let alternatives = [best.move]; // moves the search verified as equal to the best (within `margin`)
-  if (variety && margin > 0 && best.depth >= 2 && Math.abs(best.score) < WIN - 100) {
+  if (variety && !coldConversion && margin > 0 && best.depth >= 2 && Math.abs(best.score) < WIN - 100) {
     s = cloneState(state);
     path.clear();
     canAbort = true;
@@ -556,7 +600,7 @@ export function findBestMove(state, options = {}) {
       if (e !== ABORT) throw e;
     }
     alternatives = [...new Set(pool)];
-    chosen = attackBias > 0 ? pickByPressure(pool, order, best.move) : pool[Math.floor(random() * pool.length)];
+    chosen = cliffTieBreak ? pickByCliff(pool, best.move) : (attackBias > 0 ? pickByPressure(pool, order, best.move) : pool[Math.floor(random() * pool.length)]);
   }
   const twins = symTwins.get(chosen);
   if (twins && twins.length > 1) {

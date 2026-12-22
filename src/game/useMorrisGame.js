@@ -26,7 +26,7 @@ import {
   saveBookStats,
   recordBookResult,
 } from '../storage/learning.js';
-import { BOOK, EVAL, LEARNING, RULES, SEARCH, TABLEBASE, ULTRA, ULTRA_PROFILES } from '../config.js';
+import { BOOK, CYBERDEMON, CYBERDEMON_WEIGHTS, EVAL, LEARNING, RULES, SEARCH, TABLEBASE, ULTRA, ULTRA_PROFILES } from '../config.js';
 import { thinkTime, slideTime } from './humanize.js';
 
 const newGameId = () => String(Date.now()) + Math.random();
@@ -75,6 +75,7 @@ export default function useMorrisGame() {
   const tablebaseRef = useRef(null); // lazy fallback only if TABLEBASE.enabled and Worker fails
   const enginePositionsRef = useRef([]);
   const ultraProfileIdxRef = useRef(pickNextProfileIndex(-1));
+  const prevEngineScoreRef = useRef(null);
   const timers = useRef([]);
   const streakRef = useRef(0); // consecutive player wins (+) or engine wins (-) for adaptive play
   const bookStatsRef = useRef(new Map()); // how Ultra's own opening lines have fared (localStorage)
@@ -108,6 +109,8 @@ export default function useMorrisGame() {
       maxNodes: Math.min(request.maxNodes, 200000),
       maxMs: Math.min(request.maxMs, 3000),
       ultra: request.ultra,
+      cliffTieBreak: Boolean(request.cliffTieBreak),
+      sharpestBook: Boolean(request.sharpestBook),
       evalWeights: request.evalWeights,
       variety: request.variety,
       varietyMargin: request.varietyMargin,
@@ -179,12 +182,16 @@ export default function useMorrisGame() {
   };
 
   const buildSearchOptions = (cur) => {
+    const isCyberdemon = cur.levelIndex === CYBERDEMON.levelIndex;
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
-    if (!isUltra) {
+    if (!isUltra && !isCyberdemon) {
       return {
         maxNodes: cur.nodes,
         maxMs: SEARCH.maxMs,
         ultra: false,
+        cyberdemon: false,
+        cliffTieBreak: false,
+        sharpestBook: false,
         evalWeights: EVAL,
         variety: true,
         varietyMargin: SEARCH.varietyMargin,
@@ -201,11 +208,32 @@ export default function useMorrisGame() {
     const totalPiecesOnBoard = humanTotal + engineTotal;
     const escalated = humanTotal > engineTotal || totalPiecesOnBoard <= 6 || cur.ultraEscalated;
 
+    if (isCyberdemon) {
+      return {
+        maxNodes: escalated ? CYBERDEMON.escalatedNodes : CYBERDEMON.baseNodes,
+        maxMs: escalated ? CYBERDEMON.escalatedMs : CYBERDEMON.baseMs,
+        ultra: true,
+        cyberdemon: true,
+        cliffTieBreak: true,
+        sharpestBook: true,
+        evalWeights: escalated ? EVAL : CYBERDEMON_WEIGHTS,
+        variety: !escalated,
+        varietyMargin: escalated ? 0 : CYBERDEMON.baseVarietyMargin,
+        attackBias: 0,
+        contempt: 0,
+        useBook: !escalated && BOOK.enabled,
+        escalated,
+      };
+    }
+
     const profile = ULTRA_PROFILES[ultraProfileIdxRef.current] || ULTRA_PROFILES[0];
     return {
       maxNodes: escalated ? ULTRA.escalatedNodes : ULTRA.baseNodes,
       maxMs: escalated ? ULTRA.escalatedMs : ULTRA.baseMs,
       ultra: true,
+      cyberdemon: false,
+      cliffTieBreak: false,
+      sharpestBook: false,
       evalWeights: escalated ? EVAL : profile.weights,
       variety: !escalated,
       varietyMargin: escalated ? 0 : ULTRA.baseVarietyMargin,
@@ -234,7 +262,9 @@ export default function useMorrisGame() {
           saveExperience(experienceRef.current);
         }
       }
-      const wait = Math.max(0, thinkTime(found) - (Date.now() - startedAt));
+      const prevScore = prevEngineScoreRef.current;
+      if (found && typeof found.score === 'number') prevEngineScoreRef.current = found.score;
+      const wait = Math.max(0, thinkTime(found, Math.random, { cyberdemon: opts.cyberdemon, prevScore }) - (Date.now() - startedAt));
       later(() => {
         if (ref.current.gameId !== gameId || !found) return;
         playMove(found.move, true);
@@ -248,6 +278,8 @@ export default function useMorrisGame() {
         maxNodes: opts.maxNodes,
         maxMs: opts.maxMs,
         ultra: opts.ultra,
+        cliffTieBreak: opts.cliffTieBreak,
+        sharpestBook: opts.sharpestBook,
         evalWeights: opts.evalWeights,
         variety: opts.variety,
         varietyMargin: opts.varietyMargin,
@@ -267,17 +299,18 @@ export default function useMorrisGame() {
   const endGame = (result) => {
     const cur = ref.current;
     const outcome = result.winner === 0 ? 'draw' : result.winner === cur.human ? 'userWin' : 'engineWin';
-    const isUltra = cur.levelIndex === ULTRA.levelIndex;
+    const isCyberdemon = cur.levelIndex === CYBERDEMON.levelIndex;
+    const isSpecial = cur.levelIndex === ULTRA.levelIndex || isCyberdemon;
 
-    // Adaptive play only moves the budget of the normal levels. Ultra games neither change it nor
+    // Adaptive play only moves the budget of the normal levels. Ultra/Cyberdemon games neither change it nor
     // count toward the win/loss streak, and the saved adaptive rating is left alone.
     let nodes = cur.nodes;
-    if (!isUltra) {
+    if (!isSpecial) {
       streakRef.current = nextStreak(streakRef.current, outcome);
       nodes = nodesAfterGame(cur.nodes, outcome, streakRef.current);
       saveNodes(nodes);
     }
-    commit({ nodes, levelIndex: isUltra ? ULTRA.levelIndex : nearestLevelIndex(nodes) });
+    commit({ nodes, levelIndex: isSpecial ? cur.levelIndex : nearestLevelIndex(nodes) });
 
     if (applyVariationLearning(variationsRef.current, enginePositionsRef.current, outcome)) {
       saveVariations(variationsRef.current);
@@ -286,7 +319,7 @@ export default function useMorrisGame() {
 
     // Ultra's opening lines: remember how this game went for the first stones it placed, so lines
     // that lost become rarer and lines that won become more common.
-    if (isUltra && recordBookResult(bookStatsRef.current, enginePositionsRef.current.slice(0, BOOK.recordPlies), outcome)) {
+    if (isSpecial && recordBookResult(bookStatsRef.current, enginePositionsRef.current.slice(0, BOOK.recordPlies), outcome)) {
       saveBookStats(bookStatsRef.current);
     }
 
@@ -374,9 +407,11 @@ export default function useMorrisGame() {
 
   const newGame = () => {
     const cur = ref.current;
+    const isCyberdemon = cur.levelIndex === CYBERDEMON.levelIndex;
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
+    const isSpecial = isUltra || isCyberdemon;
     let nodes = cur.nodes;
-    if (!isUltra && !cur.result && cur.moveCount > 0) {
+    if (!isSpecial && !cur.result && cur.moveCount > 0) {
       streakRef.current = nextStreak(streakRef.current, 'abandoned');
       nodes = nodesAfterGame(nodes, 'abandoned');
       saveNodes(nodes);
@@ -387,15 +422,18 @@ export default function useMorrisGame() {
     repetitions.current = new Map();
     enginePositionsRef.current = [];
     enginePliesRef.current = [];
+    prevEngineScoreRef.current = null;
     ultraProfileIdxRef.current = pickNextProfileIndex(ultraProfileIdxRef.current);
     const fresh = freshGame();
     commit({
       ...fresh,
       nodes,
-      levelIndex: isUltra ? ULTRA.levelIndex : nearestLevelIndex(nodes),
+      levelIndex: isSpecial ? cur.levelIndex : nearestLevelIndex(nodes),
       ultraEscalated: false,
     });
-    if (isUltra) {
+    if (isCyberdemon) {
+      notify('CYBERDEMON: ONLINE');
+    } else if (isUltra) {
       const profile = ULTRA_PROFILES[ultraProfileIdxRef.current];
       notify('ULTRA: ' + profile.label.toUpperCase());
     } else {
@@ -406,14 +444,19 @@ export default function useMorrisGame() {
 
   const setLevel = (index) => {
     const nodes = nodesForLevel(index);
+    const isCyberdemon = index === CYBERDEMON.levelIndex;
     const isUltra = index === ULTRA.levelIndex;
+    const isSpecial = isUltra || isCyberdemon;
     if (isUltra) {
       ultraProfileIdxRef.current = pickNextProfileIndex(ultraProfileIdxRef.current);
     }
+    prevEngineScoreRef.current = null;
     commit({ levelIndex: index, nodes, ultraEscalated: false });
-    // Ultra is a mode, not a rating: picking it must not overwrite the player's saved adaptive level.
-    if (!isUltra) saveNodes(nodes);
-    if (isUltra) {
+    // Ultra/Cyberdemon are modes, not ratings: picking them must not overwrite the player's saved adaptive level.
+    if (!isSpecial) saveNodes(nodes);
+    if (isCyberdemon) {
+      notify('CYBERDEMON (' + ratingFromNodes(nodes) + ' ELO)');
+    } else if (isUltra) {
       const profile = ULTRA_PROFILES[ultraProfileIdxRef.current];
       notify('ULTRA (' + ratingFromNodes(nodes) + ' ELO) · ' + profile.label);
     } else {

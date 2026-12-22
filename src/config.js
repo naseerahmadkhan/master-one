@@ -12,6 +12,7 @@ export const LEVELS = [
   { key: 'intermediate', label: 'Intermediate', nodes: 3000 },
   { key: 'master', label: 'Master', nodes: 200000 },
   { key: 'ultra', label: 'Ultra', nodes: 2000000, maxMs: 12000, ultra: true },
+  { key: 'cyberdemon', label: 'Cyberdemon', nodes: 4000000, maxMs: 16000, ultra: true, cyberdemon: true },
 ];
 
 /** Search budget (nodes) a brand-new player starts with: Intermediate. */
@@ -155,6 +156,37 @@ export const ULTRA_PROFILES = [
   { key: 'assassin', label: 'Shadow Assassin', weights: { ...ULTRA_BASE, threat: 56, twoInRow: 20, closedMill: 27, openMill: 27 } },
 ];
 
+/**
+ * Cyberdemon (5th tier): builds on Ultra with sharpest-line trap book selection,
+ * cliff-move tie-breaking (preferring lines where fewer human replies survive),
+ * cold conversion when ahead, and weaponized psychological pacing.
+ */
+export const CYBERDEMON = {
+  levelIndex: 4,
+  baseNodes: 4000000,
+  escalatedNodes: 6000000,
+  baseMs: 16000,
+  escalatedMs: 20000,
+  baseVarietyMargin: 4, // tight equal-move pool for cliff-move tie-breaking
+  coldScoreThreshold: 100, // once ahead by >= 1 stone, drop variety to 0
+  cliffDropThreshold: 80, // human reply drop (points) counted as a mistake in cliff scoring
+  cliffMinBestReplies: 1,
+  book: {
+    white: { pressureTemp: 10, trapBoost: 12 },
+    black: { pressureTemp: 15, trapBoost: 8 },
+  },
+};
+
+export const CYBERDEMON_WEIGHTS = {
+  ...ULTRA_BASE,
+  threat: 56,
+  twoInRow: 20,
+  closedMill: 27,
+  openMill: 27,
+  mobility: 10,
+  blocked: 15,
+};
+
 /** Opening book (public/opening-book.json): how Ultra chooses among book moves. */
 export const BOOK = {
   enabled: true,
@@ -217,4 +249,14 @@ export const THINK = {
   cap: 4500,
   slideMin: 450,
   slideMax: 700,
+};
+
+/** Weaponized pacing overrides used exclusively by Cyberdemon mode. */
+export const CYBERDEMON_THINK = {
+  punishMin: 120,
+  punishMax: 250,
+  punishScoreJump: 90,
+  dreadMin: 2500,
+  dreadMax: 3500,
+  coldThreshold: 100,
 };

@@ -17,7 +17,7 @@
  * White (first player) and Black (second player) use different settings: see BOOK.white / BOOK.black.
  */
 import { applyMove, canonicalPositionKey, undoMove } from './rules.js';
-import { BOOK } from '../config.js';
+import { BOOK, CYBERDEMON } from '../config.js';
 
 /**
  * Parse the JSON produced by tools/build-opening-book.mjs (format 2; format 1 is still accepted).
@@ -55,7 +55,7 @@ export function lineFactor(stat) {
  * @param {string} rootKey      Canonical key of `s`.
  * @param {{ stats?: Map<string, object>, variations?: Map<string, object>, random?: () => number }} ctx
  */
-export function bookLookup(book, s, rootMoves, rootKey, { stats = null, variations = null, random = Math.random } = {}) {
+export function bookLookup(book, s, rootMoves, rootKey, { stats = null, variations = null, random = Math.random, sharpest = false } = {}) {
   if (!BOOK.enabled || !book || book.size === 0) return null;
   const entry = book.positions.get(rootKey);
   if (!entry) return null;
@@ -64,7 +64,8 @@ export function bookLookup(book, s, rootMoves, rootKey, { stats = null, variatio
   const safeChildren = entry.children.filter((c) => !c.unsafe);
   const usable = safeChildren.length > 0 ? safeChildren : entry.children;
   const byChild = new Map(usable.map((c) => [c.key, c]));
-  const role = s.turn === 1 ? BOOK.white : BOOK.black; // White moves first and attacks; Black defends first
+  const bookCfg = sharpest ? CYBERDEMON.book : BOOK;
+  const role = s.turn === 1 ? bookCfg.white : bookCfg.black; // White moves first and attacks; Black defends first
   /** child key -> raw moves that lead to it (symmetric twins share one key) */
   const groups = new Map();
   for (const move of rootMoves) {
@@ -79,7 +80,13 @@ export function bookLookup(book, s, rootMoves, rootKey, { stats = null, variatio
   }
   if (groups.size === 0) return null; // stale book or everything marked bad: fall back to search
 
-  const keys = [...groups.keys()];
+  let keys = [...groups.keys()];
+  if (sharpest && keys.length > 1) {
+    const topTrap = Math.max(...keys.map((k) => byChild.get(k).trap));
+    if (topTrap > 0) {
+      keys = keys.filter((k) => byChild.get(k).trap >= topTrap - 1e-6);
+    }
+  }
   const topPressure = Math.max(...keys.map((k) => byChild.get(k).pressure));
   const weights = keys.map((k) => {
     const c = byChild.get(k);
