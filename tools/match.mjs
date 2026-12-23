@@ -20,7 +20,10 @@ const [,, nodes, secs, seed0, ja='{}', jb='{}']=process.argv; const OA=JSON.pars
 const OB_=await import('../src/engine/openingBook.js'); const FM=await import('../src/engine/forcedMill.js');
 const BOOKOBJ=OB_.parseBook(JSON.parse(fs.readFileSync(new URL('../public/opening-book.json', import.meta.url),'utf8')));
 for(const o of [OA,OB]){ if(o.bookFile){ o.book=OB_.parseBook(JSON.parse(fs.readFileSync(o.bookFile,'utf8'))); delete o.bookFile; } else if(o.useBook){ o.book=BOOKOBJ; delete o.useBook; } }
-const rng=seed=>{let s=seed>>>0;return()=>((s=(s*1664525+1013904223)>>>0)/4294967296)};
+// mulberry32 with a hashed seed: neighbouring game numbers (1, 2, 3, ...) give unrelated random streams.
+// (A plain LCG gives almost identical FIRST numbers for neighbouring seeds, which made the first book move
+// the same in every game of a block and the games not independent.)
+const rng=seed=>{let a=Math.imul((seed>>>0)+0x9e3779b9,2654435761)>>>0;return()=>{a=(a+0x6d2b79f5)>>>0;let t=a;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296}};
 const base={maxNodes:Number(nodes),ultra:true,variety:true,varietyMargin:4,evalWeights:C.ULTRA_PROFILES[0].weights,tablebase:tb};
 let stats_forced=0; const st={A:0,B:0,D:0,games:0,drawRep:0,drawQuiet:0,drawMax:0,capA:0,capB:0,winPliesA:[],plies:[]}; let g=Number(seed0); const t0=Date.now();
 while((Date.now()-t0)/1000<Number(secs)){

@@ -39,12 +39,21 @@ assert.ok(dreadWinDelay >= CYBERDEMON_THINK.dreadMin && dreadWinDelay <= CYBERDE
   `Forced win should trigger dread pause, got ${dreadWinDelay}`);
 
 const quietKillerDelay = thinkTime(
-  { move: { from: 0, to: 1, remove: -1 }, score: 80, candidates: 1, moveCount: 8, forced: false, fromBook: false },
+  { move: { from: 0, to: 1, remove: -1 }, score: 150, candidates: 1, moveCount: 8, forced: false, fromBook: false },
   () => 0.5,
-  { cyberdemon: true, prevScore: 50 },
+  { cyberdemon: true, prevScore: 140 },
 );
 assert.ok(quietKillerDelay >= CYBERDEMON_THINK.dreadMin && quietKillerDelay <= CYBERDEMON_THINK.dreadMax,
-  `Quiet killer move should trigger dread pause, got ${quietKillerDelay}`);
+  `A lone good move while clearly winning should trigger a dread pause, got ${quietKillerDelay}`);
+
+// ...but a lone move in an even game must NOT (measured: 79% of moves are single-candidate, so this would slow
+// most of the game: 55% of moves paused for 2.5-3.5 s before the winning condition was added).
+const evenGameDelay = thinkTime(
+  { move: { from: 0, to: 1, remove: -1 }, score: 20, candidates: 1, moveCount: 8, forced: false, fromBook: false },
+  () => 0.5,
+  { cyberdemon: true, prevScore: 15 },
+);
+assert.ok(evenGameDelay < CYBERDEMON_THINK.dreadMin, `Even positions use normal pacing, got ${evenGameDelay}`);
 
 // Normal pacing remains backwards-compatible
 const normalDelay = thinkTime({ move: { from: -1, to: 0, remove: -1 }, score: 0, candidates: 3, moveCount: 10, forced: false }, () => 0.5);
@@ -72,20 +81,44 @@ const fakeBook = parseBook({
     [rootKey]: {
       s: 20,
       c: [
-        [childKeys[0], 40, 1, 10, 0], // low trap (0.1), higher pressure
-        [childKeys[1], 10, 6, 10, 0], // high trap (0.6), safe -> Cyberdemon MUST pick this
-        [childKeys[2], 99, 9, 10, 1], // unsafe -> MUST ignore
+        [childKeys[0], 10, 1, 10, 0], // low trap (0.1)
+        [childKeys[1], 10, 6, 10, 0], // high trap (0.6), safe: strongly preferred
+        [childKeys[2], 99, 9, 10, 1], // unsafe -> must never be played
       ],
     },
   },
   black: {},
 });
-for (let i = 0; i < 10; i++) {
-  const pick = bookLookup(fakeBook, s, rootMoves, rootKey, { sharpest: true, random: () => i / 10 });
-  const c = cloneState(s);
-  applyMove(c, pick.move);
-  assert.equal(canonicalPositionKey(c), childKeys[1], 'Sharpest book must choose highest safe trap line');
-}
+const rngFrom = (seed) => {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+};
+const shareOfTrapLine = (stats) => {
+  let trap = 0;
+  const runs = 600;
+  for (let i = 1; i <= runs; i++) {
+    const pick = bookLookup(fakeBook, s, rootMoves, rootKey, { sharpest: true, stats, random: rngFrom(i) });
+    const c = cloneState(s);
+    applyMove(c, pick.move);
+    const key = canonicalPositionKey(c);
+    assert.notEqual(key, childKeys[2], 'an unsafe line is never played');
+    if (key === childKeys[1]) trap++;
+  }
+  return trap / runs;
+};
+const trapShare = shareOfTrapLine(null);
+assert.ok(trapShare > 0.65 && trapShare < 0.95, `Sharpest book prefers the high-trap line strongly but not exclusively (${trapShare.toFixed(2)})`);
+// Learning must still work: after the trap line lost 4 times it becomes clearly rarer (this failed while a hard
+// "top trap only" filter left a single line to choose from).
+const lostStats = new Map([[childKeys[1], { w: 0, l: 4, d: 0 }]]);
+const afterLosses = shareOfTrapLine(lostStats);
+assert.ok(afterLosses < trapShare * 0.6, `A line that keeps losing must become rarer (${trapShare.toFixed(2)} -> ${afterLosses.toFixed(2)})`);
 
 // 4. Search with cliffTieBreak runs cleanly and returns legal move
 const found = findBestMove(s, {

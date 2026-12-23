@@ -80,13 +80,10 @@ export function bookLookup(book, s, rootMoves, rootKey, { stats = null, variatio
   }
   if (groups.size === 0) return null; // stale book or everything marked bad: fall back to search
 
-  let keys = [...groups.keys()];
-  if (sharpest && keys.length > 1) {
-    const topTrap = Math.max(...keys.map((k) => byChild.get(k).trap));
-    if (topTrap > 0) {
-      keys = keys.filter((k) => byChild.get(k).trap >= topTrap - 1e-6);
-    }
-  }
+  // `sharpest` (Cyberdemon) only changes the WEIGHTS (see CYBERDEMON.book): trap lines are strongly preferred but never
+  // the only option. A hard "top trap only" filter was removed: it left a single line, so the engine could not
+  // move away from an opening that kept losing (line statistics need a choice to act on).
+  const keys = [...groups.keys()];
   const topPressure = Math.max(...keys.map((k) => byChild.get(k).pressure));
   const weights = keys.map((k) => {
     const c = byChild.get(k);

@@ -85,6 +85,20 @@ Rebuild or deepen it with `npm run book` (depth 2) or `node tools/build-opening-
 3. It is a **repair mechanism for known mistakes**, not self-play training: it cannot fix positions the
    engine has never lost from, and the memory is local to one browser (`localStorage`).
 
+## Cyberdemon (level 5)
+
+Ultra's engine at twice the search budget (4M nodes, 16 s), plus: the Cyberdemon evaluation weights (`CYBERDEMON_WEIGHTS`),
+a **cliff tie-break** (among equal moves, prefer the one after which most replies look clearly worse for the opponent),
+**cold conversion** (when clearly ahead, play the best move without variety), a sharper opening book (trap lines are
+strongly preferred but never the only option, so line statistics can still steer it) and dramatic pacing (instant
+captures, a dread pause only for forced wins and lone good moves while clearly winning).
+
+Measured engine vs engine at EQUAL nodes (30,000 each, opening book on both sides, random opening off), Cyberdemon's
+settings against Ultra's: **140 wins, 38 losses, 105 draws over 283 games** (about +130 Elo). The strength comes from the
+new weights and the cliff tie-break **together**: weights alone 42-34-37, cliff alone 35-46-46, both 38-14-23; the sharper book adds
+nothing measurable. Cyberdemon at 30,000 nodes still loses to Ultra at 90,000 nodes (10-22-23), so the approach is worth
+roughly two to three times the search, not more. Not yet measured: higher budgets (200,000+) and human opponents.
+
 ## Experiments you can run (`tools/`)
 
 * `node tools/match.mjs <nodes> <seconds> <firstSeed> '<optionsA JSON>' '<optionsB JSON>'` - engine-vs-engine match with

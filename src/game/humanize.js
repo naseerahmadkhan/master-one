@@ -26,7 +26,10 @@ export function thinkTime(found, random = Math.random, options = {}) {
       return between(CYBERDEMON_THINK.punishMin, CYBERDEMON_THINK.punishMax, random);
     }
 
-    const isQuietKiller = !found.forced && !found.fromBook && found.candidates === 1 && found.moveCount > 4;
+    // Only a lone good move played while clearly winning counts (measured: without the score condition 55% of
+    // all moves paused for 2.5-3.5 s, because most positions have a single best move).
+    const winning = typeof found.score === 'number' && found.score > CYBERDEMON_THINK.coldThreshold;
+    const isQuietKiller = !found.forced && !found.fromBook && found.candidates === 1 && found.moveCount > 4 && winning;
     if (isQuietKiller) {
       return between(CYBERDEMON_THINK.dreadMin, CYBERDEMON_THINK.dreadMax, random);
     }
