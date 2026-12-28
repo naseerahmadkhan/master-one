@@ -34,13 +34,13 @@ export function distinctReplies(state) {
  *          Each child is [childKey, pressure, losingReplies, totalReplies, unsafe(0|1)].
  *          `replies` are the distinct positions after the human answers each book move (engine to move again).
  */
-export function expandPosition(state, { nodes = 300000, margin = 12, trapStones = BOOK.trapStones, safetyStones = BOOK.safetyStones, evalWeights = EVAL, tt = null } = {}) {
+export function expandPosition(state, { nodes = 300000, margin = 12, trapStones = BOOK.trapStones, safetyStones = BOOK.safetyStones, evalWeights = EVAL, tt = null, topK = 0 } = {}) {
   const found = findBestMove(state, {
     maxNodes: nodes, maxMs: 120000, variety: true, varietyMargin: margin, ultra: true, evalWeights,
     tt: tt || new TranspositionTable(20),
   });
-  const children = [];
-  const replies = new Map();
+  let children = [];
+  const childMeta = [];
   const seenChildren = new Set();
   for (const move of found.alternatives) {
     const child = cloneState(state);
@@ -49,8 +49,23 @@ export function expandPosition(state, { nodes = 300000, margin = 12, trapStones 
     if (seenChildren.has(childKey)) continue;
     seenChildren.add(childKey);
     const profile = trapProfile(child, trapStones, safetyStones);
-    children.push([childKey, pressureAfter(state, move, evalWeights), profile.losing, profile.replies, profile.unsafe ? 1 : 0]);
-    for (const r of distinctReplies(child)) {
+    const pressure = pressureAfter(state, move, evalWeights);
+    const unsafe = profile.unsafe ? 1 : 0;
+    const trapRate = profile.replies > 0 ? profile.losing / profile.replies : 0;
+    const entry = [childKey, pressure, profile.losing, profile.replies, unsafe];
+    children.push(entry);
+    childMeta.push({ child, childKey, pressure, unsafe, trapRate, entry });
+  }
+  let expandList = childMeta;
+  if (topK > 0 && childMeta.length > topK) {
+    const ranked = [...childMeta].sort((a, b) =>
+      (a.unsafe - b.unsafe) || (b.trapRate - a.trapRate) || (b.pressure - a.pressure));
+    expandList = ranked.slice(0, topK);
+    children = expandList.map((x) => x.entry);
+  }
+  const replies = new Map();
+  for (const item of expandList) {
+    for (const r of distinctReplies(item.child)) {
       if (!getResult(r.state).over && !replies.has(r.key)) replies.set(r.key, { key: r.key, state: r.state });
     }
   }

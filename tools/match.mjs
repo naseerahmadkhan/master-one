@@ -16,7 +16,28 @@
 import fs from 'fs';
 const R=await import('../src/engine/rules.js'), S=await import('../src/engine/search.js'), T=await import('../src/engine/tt.js'), TBm=await import('../src/engine/tablebase.js'), C=await import('../src/config.js');
 const raw=fs.readFileSync(new URL('../public/tb3v3.bin', import.meta.url)); const tb=TBm.parseTablebase(raw.buffer.slice(raw.byteOffset,raw.byteOffset+raw.byteLength));
-const [,, nodes, secs, seed0, ja='{}', jb='{}']=process.argv; const OA=JSON.parse(ja), OB=JSON.parse(jb);
+const args=process.argv.slice(2);
+const flag=(name,fallback)=>{const i=args.indexOf('--'+name);return i>=0?args[i+1]:fallback;};
+let nodes,secs,seed0,ja,jb;
+if(args[0]&&args[0].startsWith('--')){
+  // PRESET MODE: short flags only, no JSON and no quotes (easy in Windows cmd).
+  //   node tools/match.mjs --preset cyberdemon --nodes 200000 --seconds 7200 --seed 1
+  // --preset   cyberdemon | weights-cliff | weights-only | cliff-only   (A = Cyberdemon idea, B = Ultra)
+  // --nodes    search budget for both sides        --nodesA / --nodesB   different budget per side
+  // --seconds  stop starting new games after this long   --seed  first game number
+  // --randomOpening 1   play the first 4 plies randomly (default 0 so the opening book is really used)
+  const W=C.CYBERDEMON_WEIGHTS;
+  const ultra={useBook:true,attackBias:20,varietyMargin:8};
+  const full={useBook:true,cliffTieBreak:true,sharpestBook:true,evalWeights:W,varietyMargin:4,attackBias:0};
+  const presets={cyberdemon:[full,ultra],'weights-cliff':[{...full,sharpestBook:false},ultra],'weights-only':[{useBook:true,evalWeights:W,attackBias:20,varietyMargin:8},ultra],'cliff-only':[{useBook:true,cliffTieBreak:true,varietyMargin:4,attackBias:0},ultra]};
+  const name=flag('preset','cyberdemon'); if(!presets[name]){console.error('Unknown preset. Use: '+Object.keys(presets).join(', '));process.exit(1);}
+  nodes=flag('nodes','30000'); secs=flag('seconds','3600'); seed0=flag('seed','1');
+  const [pa,pb]=presets[name];
+  ja=JSON.stringify({...pa,maxNodes:Number(flag('nodesA',nodes))}); jb=JSON.stringify({...pb,maxNodes:Number(flag('nodesB',nodes))});
+  if(flag('randomOpening','0')==='1') delete process.env.NOOPEN; else process.env.NOOPEN='1';
+  console.log('preset "'+name+'": A = '+(name==='cyberdemon'?'full Cyberdemon':name)+', B = Ultra. Nodes A '+JSON.parse(ja).maxNodes+', B '+JSON.parse(jb).maxNodes+'. Press Ctrl+C to stop early and see the result.');
+} else { [nodes,secs,seed0,ja='{}',jb='{}']=args; }
+const OA=JSON.parse(ja), OB=JSON.parse(jb);
 const OB_=await import('../src/engine/openingBook.js'); const FM=await import('../src/engine/forcedMill.js');
 const BOOKOBJ=OB_.parseBook(JSON.parse(fs.readFileSync(new URL('../public/opening-book.json', import.meta.url),'utf8')));
 for(const o of [OA,OB]){ if(o.bookFile){ o.book=OB_.parseBook(JSON.parse(fs.readFileSync(o.bookFile,'utf8'))); delete o.bookFile; } else if(o.useBook){ o.book=BOOKOBJ; delete o.useBook; } }
@@ -26,6 +47,7 @@ for(const o of [OA,OB]){ if(o.bookFile){ o.book=OB_.parseBook(JSON.parse(fs.read
 const rng=seed=>{let a=Math.imul((seed>>>0)+0x9e3779b9,2654435761)>>>0;return()=>{a=(a+0x6d2b79f5)>>>0;let t=a;t=Math.imul(t^(t>>>15),t|1);t^=t+Math.imul(t^(t>>>7),t|61);return((t^(t>>>14))>>>0)/4294967296}};
 const base={maxNodes:Number(nodes),ultra:true,variety:true,varietyMargin:4,evalWeights:C.ULTRA_PROFILES[0].weights,tablebase:tb};
 let stats_forced=0; const st={A:0,B:0,D:0,games:0,drawRep:0,drawQuiet:0,drawMax:0,capA:0,capB:0,winPliesA:[],plies:[]}; let g=Number(seed0); const t0=Date.now();
+process.on('SIGINT',()=>{ console.log('\nStopped early.'); report(); process.exit(0); });
 while((Date.now()-t0)/1000<Number(secs)){
   const aWhite=g%2===0, r=rng(g); let s=R.createState(); const rep=new Map(); let res=null; let reason='';
   const ttA=new T.TranspositionTable(18), ttB=new T.TranspositionTable(18); let plies=0, capA=0, capB=0;
@@ -45,6 +67,7 @@ while((Date.now()-t0)/1000<Number(secs)){
   st.games++; st.capA+=capA; st.capB+=capB; st.plies.push(plies);
   if(res.winner===0){st.D++; if(reason==='rep')st.drawRep++; else if(reason==='max')st.drawMax++; else st.drawQuiet++;}
   else if((res.winner===1)===aWhite){st.A++; st.winPliesA.push(plies);} else st.B++;
-  g++; }
-const avg=a=>a.length?Math.round(a.reduce((x,y)=>x+y,0)/a.length):0;
-console.log(`(forced-line moves played: ${stats_forced})`); console.log(`A=${ja} vs B=${jb} @${nodes} nodes | games ${st.games}: A wins ${st.A}, B wins ${st.B}, draws ${st.D} (rep ${st.drawRep}, quiet ${st.drawQuiet}, maxlen ${st.drawMax}) | draw rate ${(100*st.D/st.games).toFixed(0)}% | captures/game A ${(st.capA/st.games).toFixed(1)} B ${(st.capB/st.games).toFixed(1)} | avg plies ${avg(st.plies)}, A's wins ${avg(st.winPliesA)}`);
+  g++; if(st.games%20===0) console.log(`  ... ${st.games} games: A wins ${st.A}, B wins ${st.B}, draws ${st.D}`); }
+report();
+function report(){ const avg=a=>a.length?Math.round(a.reduce((x,y)=>x+y,0)/a.length):0;
+console.log(`(forced-line moves played: ${stats_forced})`); console.log(`A=${ja} vs B=${jb} @${nodes} nodes | games ${st.games}: A wins ${st.A}, B wins ${st.B}, draws ${st.D} (rep ${st.drawRep}, quiet ${st.drawQuiet}, maxlen ${st.drawMax}) | draw rate ${(100*st.D/st.games).toFixed(0)}% | captures/game A ${(st.capA/st.games).toFixed(1)} B ${(st.capB/st.games).toFixed(1)} | avg plies ${avg(st.plies)}, A's wins ${avg(st.winPliesA)}`); }

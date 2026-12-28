@@ -167,11 +167,19 @@ export const CYBERDEMON = {
   escalatedNodes: 6000000,
   baseMs: 16000,
   escalatedMs: 20000,
+  ttBits: 21, // 2,097,152 flat TT slots so deep + pondered searches do not thrash
+  useNullMove: false, // tested 2-7 worse vs baseline at 80k nodes (midgame zugzwang); kept gated off
   baseVarietyMargin: 4, // tight equal-move pool for cliff-move tie-breaking
   coldScoreThreshold: 100, // once ahead by >= 1 stone, drop variety to 0
   cliffDropThreshold: 80, // human reply drop (points) counted as a mistake in cliff scoring
   cliffMinBestReplies: 1,
+  ponder: {
+    enabled: true,
+    maxNodes: 1200000,
+    maxMs: 2500,
+  },
   book: {
+    url: BASE_URL + 'cyberdemon-book.json',
     white: { pressureTemp: 10, trapBoost: 12 },
     black: { pressureTemp: 15, trapBoost: 8 },
   },

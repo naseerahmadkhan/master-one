@@ -111,6 +111,7 @@ export default function useMorrisGame() {
       ultra: request.ultra,
       cliffTieBreak: Boolean(request.cliffTieBreak),
       sharpestBook: Boolean(request.sharpestBook),
+      useNullMove: Boolean(request.useNullMove),
       evalWeights: request.evalWeights,
       variety: request.variety,
       varietyMargin: request.varietyMargin,
@@ -216,6 +217,8 @@ export default function useMorrisGame() {
         cyberdemon: true,
         cliffTieBreak: true,
         sharpestBook: true,
+        useNullMove: CYBERDEMON.useNullMove,
+        ttBits: CYBERDEMON.ttBits,
         evalWeights: escalated ? EVAL : CYBERDEMON_WEIGHTS,
         variety: !escalated,
         varietyMargin: escalated ? 0 : CYBERDEMON.baseVarietyMargin,
@@ -267,6 +270,16 @@ export default function useMorrisGame() {
       const wait = Math.max(0, thinkTime(found, Math.random, { cyberdemon: opts.cyberdemon, prevScore }) - (Date.now() - startedAt));
       later(() => {
         if (ref.current.gameId !== gameId || !found) return;
+        if (opts.cyberdemon) {
+          if (typeof found.score === 'number' && found.score > 29000) {
+            const plies = Math.max(1, 30000 - found.score);
+            notify('FORCED WIN IN ' + plies);
+          } else if (typeof prevScore === 'number' && typeof found.score === 'number' && (found.score - prevScore) >= 90) {
+            notify('BLUNDER DETECTED');
+          } else if (typeof found.score === 'number' && found.score > 150 && (typeof prevScore !== 'number' || prevScore <= 150)) {
+            notify('COLD LOCK');
+          }
+        }
         playMove(found.move, true);
       }, wait);
     };
@@ -280,6 +293,8 @@ export default function useMorrisGame() {
         ultra: opts.ultra,
         cliffTieBreak: opts.cliffTieBreak,
         sharpestBook: opts.sharpestBook,
+        useNullMove: Boolean(opts.useNullMove),
+        ttBits: opts.ttBits || 20,
         evalWeights: opts.evalWeights,
         variety: opts.variety,
         varietyMargin: opts.varietyMargin,
@@ -362,8 +377,35 @@ export default function useMorrisGame() {
       result: result.over ? result : null,
     });
 
-    if (result.over) endGame(result);
-    else if (s.turn !== ref.current.human) startEngine();
+    if (result.over) {
+      endGame(result);
+    } else if (s.turn !== ref.current.human) {
+      startEngine();
+    } else if (CYBERDEMON.ponder.enabled && ref.current.levelIndex === CYBERDEMON.levelIndex && byEngine) {
+      // Pre-warm Cyberdemon's 2M-slot Zobrist TT while the human thinks.
+      const pOpts = buildSearchOptions(ref.current);
+      getClient().ponder({
+        id: cur.gameId,
+        state: s,
+        maxNodes: CYBERDEMON.ponder.maxNodes,
+        maxMs: CYBERDEMON.ponder.maxMs,
+        ultra: true,
+        cliffTieBreak: false,
+        sharpestBook: true,
+        useNullMove: Boolean(pOpts.useNullMove),
+        ttBits: pOpts.ttBits || 20,
+        evalWeights: pOpts.evalWeights,
+        variety: false,
+        varietyMargin: 0,
+        attackBias: 0,
+        contempt: 0,
+        useBook: false,
+        bookEntries: [],
+        historyEntries: Array.from(repetitions.current.entries()),
+        expEntries: [],
+        varEntries: Array.from(variationsRef.current.entries()),
+      });
+    }
   };
 
   const pressPoint = (i) => {

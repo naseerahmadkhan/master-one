@@ -29,6 +29,7 @@ const margin = Number(arg('margin', 12));
 const trapStones = Number(arg('trapStones', 4));
 const safetyStones = Number(arg('safetyStones', 4));
 const seconds = Number(arg('seconds', 240));
+const topK = Number(arg('topK', 0));
 const outFile = arg('out', 'public/opening-book.json');
 const stateFile = arg('state', 'tools/.book-state.json');
 
@@ -43,14 +44,14 @@ if (fs.existsSync(stateFile)) {
   // Seeds: the engine moves first (empty board), or answers each distinct first stone of the human.
   const start = createState();
   const seeds = [{ state: start, level: 1 }, ...distinctReplies(start).map((r) => ({ state: r.state, level: 1 }))];
-  st = { params: { depth, nodes, margin, trapStones, safetyStones }, queue: seeds, positions: {}, searched: 0 };
+  st = { params: { depth, nodes, margin, trapStones, safetyStones, topK }, queue: seeds, positions: {}, searched: 0 };
 }
 
 const t0 = Date.now();
 const tt = new TranspositionTable(20);
 while (st.queue.length > 0 && (Date.now() - t0) / 1000 < seconds) {
   const { state, level } = st.queue.shift();
-  const out = expandPosition(state, { nodes, margin, trapStones, safetyStones, tt });
+  const out = expandPosition(state, { nodes, margin, trapStones, safetyStones, tt, topK });
   if (st.positions[out.key]) continue; // reached through another move order
   st.positions[out.key] = { ...out.entry, white: state.turn === 1 }; // White = the first player
   st.searched++;

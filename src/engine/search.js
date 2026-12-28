@@ -15,8 +15,9 @@ import {
   canonicalPosition,
   sameMove,
   syncMasks,
+  getResult,
 } from './rules.js';
-import { packHash, computeZobrist } from './zobrist.js';
+import { packHash, computeZobrist, Z_TURN_HI, Z_TURN_LO } from './zobrist.js';
 import { TranspositionTable, TT_EXACT, TT_LOWER, TT_UPPER, unpackMove, samePackedMove } from './tt.js';
 import { evaluate } from './evaluate.js';
 import { bookLookup } from './openingBook.js';
@@ -163,6 +164,7 @@ export function findBestMove(state, options = {}) {
   const ultra = Boolean(options.ultra);
   const cliffTieBreak = Boolean(options.cliffTieBreak);
   const sharpestBook = Boolean(options.sharpestBook);
+  const useNullMove = Boolean(options.useNullMove);
   const evalWeights = options.evalWeights || EVAL;
   const variety = options.variety !== false;
   // Contempt: how many points a DRAW is worth less than an equal position to the engine. A small
@@ -321,15 +323,15 @@ export function findBestMove(state, options = {}) {
       }
       path.add(zKey);
       try {
-        return search(depth, alpha, beta, ply);
+        return search(depth, alpha, beta, ply, false);
       } finally {
         path.delete(zKey);
       }
     }
-    return search(depth, alpha, beta, ply);
+    return search(depth, alpha, beta, ply, false);
   }
 
-  function search(depth, alpha, beta, ply) {
+  function search(depth, alpha, beta, ply, isNull = false) {
     nodes++;
     if (canAbort && nodes > limit) throw ABORT;
     if (canAbort && (nodes & SEARCH.timeCheckMask) === 0 && Date.now() - startTime > maxMs) throw ABORT;
@@ -377,6 +379,36 @@ export function findBestMove(state, options = {}) {
         else if (ttFlag === TT_UPPER && ttScore < beta) beta = ttScore;
         if (alpha >= beta) return ttScore;
       }
+    }
+
+    // Gated Null Move Pruning: only in non-flying sliding midgame where both sides
+    // have >4 / >3 stones (avoids Zugzwang blunders and placement tempo distortion).
+    if (
+      useNullMove
+      && !isNull
+      && depth >= 3
+      && Math.abs(beta) < WIN - 200
+      && s.hand[s.turn] === 0
+      && s.hand[other(s.turn)] === 0
+      && s.onBoard[s.turn] > 4
+      && s.onBoard[other(s.turn)] > 3
+    ) {
+      const prevTurn = s.turn;
+      const prevZHi = s.zHi;
+      const prevZLo = s.zLo;
+      s.turn = other(prevTurn);
+      s.zHi = (s.zHi ^ Z_TURN_HI) >>> 0;
+      s.zLo = (s.zLo ^ Z_TURN_LO) >>> 0;
+      const R = depth >= 6 ? 3 : 2;
+      let nullScore;
+      try {
+        nullScore = -search(depth - 1 - R, -beta, -beta + 1, ply + 1, true);
+      } finally {
+        s.turn = prevTurn;
+        s.zHi = prevZHi;
+        s.zLo = prevZLo;
+      }
+      if (nullScore >= beta) return beta;
     }
 
     const moves = legalMoves(s);
@@ -534,43 +566,130 @@ export function findBestMove(state, options = {}) {
   // Practical difficulty tie-break (Cyberdemon): among equally strong moves, pick the one
   // where the largest share of legal human replies drop by >= cliffDropThreshold points.
   function pickByCliff(pool, bestMove) {
-    const unique = [...new Set(pool)];
-    if (unique.length === 1) return unique[0];
-    let bestPick = bestMove;
-    let bestRank = -1;
-    let bestPressure = -Infinity;
-    for (const m of unique) {
-      const undo = applyMove(s, m);
-      const pressure = -evaluate(s, pressureWeights);
-      const replies = legalMoves(s);
-      let blunderRate = 0;
-      if (replies.length > 1) {
-        const replyScores = [];
-        for (const r of replies) {
-          const u2 = applyMove(s, r);
-          const sc = -evaluate(s, evalWeights);
-          undoMove(s, u2);
-          replyScores.push(sc);
+  const unique = [...new Set(pool)];
+
+  if (unique.length === 1) return unique[0];
+
+  const rootSide = s.turn;
+  const opponentSide = other(rootSide);
+
+  let bestPick = bestMove;
+  let bestTerminalRank = -Infinity;
+  let bestBlunderRate = -Infinity;
+  let bestPressure = -Infinity;
+
+  for (const move of unique) {
+    const undo = applyMove(s, move);
+
+    let terminalRank = 1;
+    let blunderRate = 0;
+    let pressure = 0;
+
+    try {
+      const candidateResult = getResult(s);
+
+      // Rank terminal positions using the actual game rules.
+      if (candidateResult.over) {
+        if (candidateResult.winner === rootSide) {
+          terminalRank = 2; // Immediate win
+          pressure = WIN;
+        } else if (candidateResult.winner === 0) {
+          terminalRank = 0; // Draw
+          pressure = 0;
+        } else {
+          terminalRank = -1; // Immediate loss
+          pressure = -WIN;
         }
-        const bestReply = Math.max(...replyScores);
-        let blunders = 0;
-        for (const sc of replyScores) {
-          if (bestReply - sc >= CYBERDEMON.cliffDropThreshold) blunders++;
+      } else {
+        // Evaluate pressure from Cyberdemon's perspective.
+        pressure = -evaluate(s, pressureWeights);
+
+        const replies = legalMoves(s);
+        const minimumReplies = Math.max(
+          1,
+          CYBERDEMON.cliffMinBestReplies || 1
+        );
+
+        if (replies.length >= minimumReplies) {
+          const replyScores = [];
+
+          for (const reply of replies) {
+            const replyUndo = applyMove(s, reply);
+
+            try {
+              const replyResult = getResult(s);
+              let opponentScore;
+
+              if (replyResult.over) {
+                if (replyResult.winner === opponentSide) {
+                  opponentScore = WIN - 1;
+                } else if (replyResult.winner === rootSide) {
+                  opponentScore = -WIN + 1;
+                } else {
+                  opponentScore = 0;
+                }
+              } else {
+                // After the opponent's move, evaluate from
+                // the opponent's perspective.
+                opponentScore = maxQuiesce > 0 ? -quiesce(-WIN, WIN, 1, 1) : -evaluate(s, evalWeights);
+              }
+
+              replyScores.push(opponentScore);
+            } finally {
+              undoMove(s, replyUndo);
+            }
+          }
+
+          if (replyScores.length > 0) {
+            const bestReply = Math.max(...replyScores);
+
+            let blunders = 0;
+
+            for (const score of replyScores) {
+              if (
+                bestReply - score >= CYBERDEMON.cliffDropThreshold
+              ) {
+                blunders++;
+              }
+            }
+
+            blunderRate = blunders / replyScores.length;
+          }
         }
-        blunderRate = blunders / replies.length;
       }
+    } finally {
+      // Always restore the original position.
       undoMove(s, undo);
-      const isBetter = blunderRate > bestRank + 1e-6
-        || (Math.abs(blunderRate - bestRank) <= 1e-6 && pressure > bestPressure)
-        || (Math.abs(blunderRate - bestRank) <= 1e-6 && Math.abs(pressure - bestPressure) <= 1e-6 && m === bestMove);
-      if (isBetter) {
-        bestPick = m;
-        bestRank = blunderRate;
-        bestPressure = pressure;
-      }
     }
-    return bestPick;
+
+    const isBetter =
+      terminalRank > bestTerminalRank ||
+      (
+        terminalRank === bestTerminalRank &&
+        blunderRate > bestBlunderRate + 1e-6
+      ) ||
+      (
+        terminalRank === bestTerminalRank &&
+        Math.abs(blunderRate - bestBlunderRate) <= 1e-6 &&
+        pressure > bestPressure + 1e-6
+      ) ||
+      (
+        terminalRank === bestTerminalRank &&
+        Math.abs(blunderRate - bestBlunderRate) <= 1e-6 &&
+        Math.abs(pressure - bestPressure) <= 1e-6 &&
+        move === bestMove
+      );
+
+    if (isBetter) {
+      bestPick = move;
+      bestTerminalRank = terminalRank;
+      bestBlunderRate = blunderRate;
+      bestPressure = pressure;
+    }
   }
+
+  return bestPick;
+}
 
   const coldConversion = cliffTieBreak && best.score > CYBERDEMON.coldScoreThreshold;
   let chosen = best.move;
