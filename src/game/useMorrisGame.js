@@ -219,9 +219,13 @@ export default function useMorrisGame() {
         sharpestBook: true,
         useNullMove: CYBERDEMON.useNullMove,
         ttBits: CYBERDEMON.ttBits,
-        evalWeights: escalated ? EVAL : CYBERDEMON_WEIGHTS,
-        variety: !escalated,
-        varietyMargin: escalated ? 0 : CYBERDEMON.baseVarietyMargin,
+        // Escalation increases calculation only. Keep Cyberdemon's specialist
+        // evaluation profile at every budget so a harder position never weakens it.
+        evalWeights: CYBERDEMON_WEIGHTS,
+        // The small candidate pool is used by the deterministic cliff tie-break,
+        // not to randomly weaken the engine.
+        variety: true,
+        varietyMargin: CYBERDEMON.baseVarietyMargin,
         attackBias: 0,
         contempt: 0,
         useBook: !escalated && BOOK.enabled,

@@ -569,8 +569,14 @@ export function findBestMove(state, options = {}) {
     const unique = [...new Set(pool)];
     if (unique.length === 1) return unique[0];
 
+    // Cliff analysis is secondary move selection, never an unbounded second search.
+    // Allow the normal abort checks to run and grant it only a small, explicit node
+    // allowance beyond the main search / equal-move verification.
     const prevCanAbort = canAbort;
-    canAbort = false;
+    const prevLimit = limit;
+    const cliffExtraNodes = Math.min(20000, Math.max(1000, Math.floor(maxNodes * 0.005)));
+    canAbort = true;
+    limit = Math.max(limit, nodes) + cliffExtraNodes;
 
     const rootSide = s.turn;
     const opponentSide = other(rootSide);
@@ -688,8 +694,14 @@ export function findBestMove(state, options = {}) {
       }
 
       return bestPick;
+    } catch (error) {
+      // A budget/time abort during the optional tie-break must never discard the
+      // fully searched principal move.
+      if (error !== ABORT) throw error;
+      return bestPick;
     } finally {
       canAbort = prevCanAbort;
+      limit = prevLimit;
     }
   }
 
@@ -697,7 +709,9 @@ export function findBestMove(state, options = {}) {
   let chosen = best.move;
   let candidates = 1;
   let alternatives = [best.move]; // moves the search verified as equal to the best (within `margin`)
-  if (variety && !coldConversion && margin > 0 && best.depth >= 2 && Math.abs(best.score) < WIN - 100) {
+  // Cyberdemon still analyses near-equal alternatives when converting an advantage;
+  // cold conversion suppresses random weakening, not the tactical cliff tie-break.
+  if (variety && (!coldConversion || cliffTieBreak) && margin > 0 && best.depth >= 2 && Math.abs(best.score) < WIN - 100) {
     s = cloneState(state);
     path.clear();
     canAbort = true;
