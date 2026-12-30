@@ -179,10 +179,10 @@ export const CYBERDEMON = {
     maxMs: 2500,
   },
   book: {
-    url: BASE_URL + 'cyberdemon-book.json',
-    white: { pressureTemp: 10, trapBoost: 12 },
-    black: { pressureTemp: 15, trapBoost: 8 },
-  },
+  url: BASE_URL + 'cyberdemon-book.json',
+  white: { pressureTemp: 20, trapBoost: 4 },
+  black: { pressureTemp: 25, trapBoost: 2 },
+},
 };
 
 export const CYBERDEMON_WEIGHTS = {
