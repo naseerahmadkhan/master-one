@@ -62,7 +62,8 @@ export function bookLookup(book, s, rootMoves, rootKey, { stats = null, variatio
 
   // Never walk into a forced mill: drop unsafe moves unless that would leave nothing to play.
   const safeChildren = entry.children.filter((c) => !c.unsafe);
-  const usable = safeChildren.length > 0 ? safeChildren : entry.children;
+  // Cyberdemon searches when nothing safe is booked; Ultra keeps the old fallback.
+  const usable = safeChildren.length > 0 || sharpest ? safeChildren : entry.children;
   const byChild = new Map(usable.map((c) => [c.key, c]));
   const bookCfg = sharpest ? CYBERDEMON.book : BOOK;
   const role = s.turn === 1 ? bookCfg.white : bookCfg.black; // White moves first and attacks; Black defends first

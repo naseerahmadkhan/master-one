@@ -88,8 +88,8 @@ export function createEngineClient({ createWorker, runInline, lastResort, setTim
    * @param {(found: object) => void} onResult  Called exactly once with the search result.
    */
   function request(req, onResult) {
-    if (pending || ponderReqId !== 0) {
-      // Worker is busy (real search or in-flight ponder); terminate so we never queue behind it.
+    if (pending) {
+      // A real search is still running: terminate it. A ponder is left to finish (its table is kept).
       cancel();
     }
     const p = { reqId: ++nextReqId, request: req, onResult, settled: false, fallingBack: false, timer: null };

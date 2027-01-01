@@ -26,7 +26,7 @@ import {
   saveBookStats,
   recordBookResult,
 } from '../storage/learning.js';
-import { BOOK, CYBERDEMON, CYBERDEMON_WEIGHTS, EVAL, LEARNING, RULES, SEARCH, TABLEBASE, ULTRA, ULTRA_PROFILES } from '../config.js';
+import { BOOK, CYBERDEMON, CYBERDEMON_THINK, CYBERDEMON_WEIGHTS, EVAL, LEARNING, RULES, SEARCH, TABLEBASE, ULTRA, ULTRA_PROFILES } from '../config.js';
 import { thinkTime, slideTime } from './humanize.js';
 
 const newGameId = () => String(Date.now()) + Math.random();
@@ -182,6 +182,13 @@ export default function useMorrisGame() {
     worker.postMessage({ id: jobId, plies, options: {} });
   };
 
+  // Post-game corrections are judged by a much smaller search with basic weights, so Cyberdemon does not
+  // obey them. It still uses the ordinary win/loss nudges, which stop it repeating a losing line.
+  const variationEntries = (levelIndex) => {
+    const all = Array.from(variationsRef.current.entries());
+    return levelIndex === CYBERDEMON.levelIndex ? all.filter(([, v]) => !v.correction) : all;
+  };
+
   const buildSearchOptions = (cur) => {
     const isCyberdemon = cur.levelIndex === CYBERDEMON.levelIndex;
     const isUltra = cur.levelIndex === ULTRA.levelIndex;
@@ -219,6 +226,9 @@ export default function useMorrisGame() {
         sharpestBook: true,
         useNullMove: CYBERDEMON.useNullMove,
         ttBits: CYBERDEMON.ttBits,
+        verifyFactor: CYBERDEMON.verifyFactor,
+        verifyMs: CYBERDEMON.verifyMs,
+        ttAging: CYBERDEMON.ttAging,
         // Escalation increases calculation only. Keep Cyberdemon's specialist
         // evaluation profile at every budget so a harder position never weakens it.
         evalWeights: CYBERDEMON_WEIGHTS,
@@ -270,15 +280,19 @@ export default function useMorrisGame() {
         }
       }
       const prevScore = prevEngineScoreRef.current;
-      if (found && typeof found.score === 'number') prevEngineScoreRef.current = found.score;
-      const wait = Math.max(0, thinkTime(found, Math.random, { cyberdemon: opts.cyberdemon, prevScore }) - (Date.now() - startedAt));
+      // A forced move is not searched (its score is a placeholder 0), so it must not reset the comparison.
+      if (found && !found.forced && typeof found.score === 'number') prevEngineScoreRef.current = found.score;
+      const pace = thinkTime(found, Math.random, { cyberdemon: opts.cyberdemon, prevScore });
+      // Cyberdemon's long pause when it is winning is meant to be seen, so it follows the search.
+      const dread = opts.cyberdemon && found && found.score > CYBERDEMON_THINK.coldThreshold && pace >= CYBERDEMON_THINK.dreadMin;
+      const wait = dread ? pace : Math.max(0, pace - (Date.now() - startedAt));
       later(() => {
         if (ref.current.gameId !== gameId || !found) return;
         if (opts.cyberdemon) {
           if (typeof found.score === 'number' && found.score > 29000) {
-            const plies = Math.max(1, 30000 - found.score);
-            notify('FORCED WIN IN ' + plies);
-          } else if (typeof prevScore === 'number' && typeof found.score === 'number' && (found.score - prevScore) >= 90) {
+            const plies = Math.max(1, 30000 - found.score); // both players' moves
+            notify('FORCED WIN IN ' + Math.ceil(plies / 2));
+          } else if (!found.forced && typeof prevScore === 'number' && typeof found.score === 'number' && (found.score - prevScore) >= 90) {
             notify('BLUNDER DETECTED');
           } else if (typeof found.score === 'number' && found.score > 150 && (typeof prevScore !== 'number' || prevScore <= 150)) {
             notify('COLD LOCK');
@@ -299,6 +313,9 @@ export default function useMorrisGame() {
         sharpestBook: opts.sharpestBook,
         useNullMove: Boolean(opts.useNullMove),
         ttBits: opts.ttBits || 20,
+        verifyFactor: opts.verifyFactor,
+        verifyMs: opts.verifyMs,
+        ttAging: opts.ttAging,
         evalWeights: opts.evalWeights,
         variety: opts.variety,
         varietyMargin: opts.varietyMargin,
@@ -308,7 +325,7 @@ export default function useMorrisGame() {
         bookEntries: opts.useBook ? Array.from(bookStatsRef.current.entries()) : [],
         historyEntries: Array.from(repetitions.current.entries()),
         expEntries: Array.from(experienceRef.current.entries()),
-        varEntries: Array.from(variationsRef.current.entries()),
+        varEntries: variationEntries(cur.levelIndex),
       },
       finishWith,
     );
@@ -344,7 +361,7 @@ export default function useMorrisGame() {
 
     // Learn from the loss: find the engine's real mistakes and remember them (Beginner games are
     // skipped - almost every move there is a mistake and the analysis would only burn battery).
-    if (LEARNING.analyzeOutcomes.includes(outcome) && cur.levelIndex >= LEARNING.analysisMinLevel) {
+    if (!isCyberdemon && LEARNING.analyzeOutcomes.includes(outcome) && cur.levelIndex >= LEARNING.analysisMinLevel) {
       startAnalysis(enginePliesRef.current.slice());
     }
 
@@ -407,7 +424,8 @@ export default function useMorrisGame() {
         bookEntries: [],
         historyEntries: Array.from(repetitions.current.entries()),
         expEntries: [],
-        varEntries: Array.from(variationsRef.current.entries()),
+        varEntries: variationEntries(ref.current.levelIndex),
+        ttAging: pOpts.ttAging,
       });
     }
   };
@@ -496,6 +514,12 @@ export default function useMorrisGame() {
     if (isUltra) {
       ultraProfileIdxRef.current = pickNextProfileIndex(ultraProfileIdxRef.current);
     }
+    // A search already running belongs to the old level: drop it and search again at the new one.
+    const restart = ref.current.thinking && index !== ref.current.levelIndex;
+    if (restart) {
+      getClient().cancel();
+      clearTimers();
+    }
     prevEngineScoreRef.current = null;
     commit({ levelIndex: index, nodes, ultraEscalated: false });
     // Ultra/Cyberdemon are modes, not ratings: picking them must not overwrite the player's saved adaptive level.
@@ -508,6 +532,7 @@ export default function useMorrisGame() {
     } else {
       notify('RATING: ' + ratingFromNodes(nodes) + ' ELO');
     }
+    if (restart) startEngine();
   };
 
   useEffect(() => {

@@ -28,14 +28,15 @@ if(args[0]&&args[0].startsWith('--')){
   // --randomOpening 1   play the first 4 plies randomly (default 0 so the opening book is really used)
   const W=C.CYBERDEMON_WEIGHTS;
   const ultra={useBook:true,attackBias:20,varietyMargin:8};
-  const full={useBook:true,cliffTieBreak:true,sharpestBook:true,evalWeights:W,varietyMargin:4,attackBias:0};
-  const presets={cyberdemon:[full,ultra],'weights-cliff':[{...full,sharpestBook:false},ultra],'weights-only':[{useBook:true,evalWeights:W,attackBias:20,varietyMargin:8},ultra],'cliff-only':[{useBook:true,cliffTieBreak:true,varietyMargin:4,attackBias:0},ultra]};
+  const full={bookFile:'public/cyberdemon-book.json',cliffTieBreak:true,sharpestBook:true,evalWeights:W,varietyMargin:4,attackBias:0};
+  const attack={...W,threat:64,twoInRow:24,openMill:30};
+  const presets={aging:[{...full,ttAging:true},full],attack:[{...full,evalWeights:attack},full],bigcheck:[{...full,verifyFactor:3},full],cyberdemon:[full,ultra],'weights-cliff':[{...full,sharpestBook:false},ultra],'weights-only':[{useBook:true,evalWeights:W,attackBias:20,varietyMargin:8},ultra],'cliff-only':[{useBook:true,cliffTieBreak:true,varietyMargin:4,attackBias:0},ultra]};
   const name=flag('preset','cyberdemon'); if(!presets[name]){console.error('Unknown preset. Use: '+Object.keys(presets).join(', '));process.exit(1);}
   nodes=flag('nodes','30000'); secs=flag('seconds','3600'); seed0=flag('seed','1');
   const [pa,pb]=presets[name];
   ja=JSON.stringify({...pa,maxNodes:Number(flag('nodesA',nodes))}); jb=JSON.stringify({...pb,maxNodes:Number(flag('nodesB',nodes))});
   if(flag('randomOpening','0')==='1') delete process.env.NOOPEN; else process.env.NOOPEN='1';
-  console.log('preset "'+name+'": A = '+(name==='cyberdemon'?'full Cyberdemon':name)+', B = Ultra. Nodes A '+JSON.parse(ja).maxNodes+', B '+JSON.parse(jb).maxNodes+'. Press Ctrl+C to stop early and see the result.');
+  console.log('preset "'+name+'": A = '+(name==='cyberdemon'?'full Cyberdemon':name)+', B = '+(['aging','attack','bigcheck'].includes(name)?'current Cyberdemon':'Ultra')+'. Nodes A '+JSON.parse(ja).maxNodes+', B '+JSON.parse(jb).maxNodes+'. Press Ctrl+C to stop early and see the result.');
 } else { [nodes,secs,seed0,ja='{}',jb='{}']=args; }
 const OA=JSON.parse(ja), OB=JSON.parse(jb);
 const OB_=await import('../src/engine/openingBook.js'); const FM=await import('../src/engine/forcedMill.js');

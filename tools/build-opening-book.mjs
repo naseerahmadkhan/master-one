@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import { createState } from '../src/engine/rules.js';
 import { expandPosition, distinctReplies } from '../src/engine/bookBuilder.js';
 import { TranspositionTable } from '../src/engine/tt.js';
+import { CYBERDEMON_WEIGHTS } from '../src/config.js';
 
 const arg = (name, fallback) => {
   const i = process.argv.indexOf('--' + name);
@@ -32,6 +33,8 @@ const seconds = Number(arg('seconds', 240));
 const topK = Number(arg('topK', 0));
 const outFile = arg('out', 'public/opening-book.json');
 const stateFile = arg('state', 'tools/.book-state.json');
+// --cyber: build with Cyberdemon's weights and a complete equal-move check
+const cyber = process.argv.includes('--cyber') ? { evalWeights: CYBERDEMON_WEIGHTS, verifyFactor: 3 } : {};
 
 let st;
 if (fs.existsSync(stateFile)) {
@@ -51,7 +54,7 @@ const t0 = Date.now();
 const tt = new TranspositionTable(20);
 while (st.queue.length > 0 && (Date.now() - t0) / 1000 < seconds) {
   const { state, level } = st.queue.shift();
-  const out = expandPosition(state, { nodes, margin, trapStones, safetyStones, tt, topK });
+  const out = expandPosition(state, { nodes, margin, trapStones, safetyStones, tt, topK, ...cyber });
   if (st.positions[out.key]) continue; // reached through another move order
   st.positions[out.key] = { ...out.entry, white: state.turn === 1 }; // White = the first player
   st.searched++;

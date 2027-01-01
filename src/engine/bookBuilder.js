@@ -34,9 +34,9 @@ export function distinctReplies(state) {
  *          Each child is [childKey, pressure, losingReplies, totalReplies, unsafe(0|1)].
  *          `replies` are the distinct positions after the human answers each book move (engine to move again).
  */
-export function expandPosition(state, { nodes = 300000, margin = 12, trapStones = BOOK.trapStones, safetyStones = BOOK.safetyStones, evalWeights = EVAL, tt = null, topK = 0 } = {}) {
+export function expandPosition(state, { nodes = 300000, margin = 12, trapStones = BOOK.trapStones, safetyStones = BOOK.safetyStones, evalWeights = EVAL, tt = null, topK = 0, verifyFactor = 0.4 } = {}) {
   const found = findBestMove(state, {
-    maxNodes: nodes, maxMs: 120000, variety: true, varietyMargin: margin, ultra: true, evalWeights,
+    maxNodes: nodes, maxMs: 120000, variety: true, varietyMargin: margin, verifyFactor, ultra: true, evalWeights,
     tt: tt || new TranspositionTable(20),
   });
   let children = [];

@@ -58,8 +58,8 @@ trap lines (it attacks), Black first keeps only safe replies and counter-attacks
 Ultra chooses by weighted random: attacking pressure x trap value x its own results with the line (stored in
 `localStorage`; lines that lost become rarer, a line marked as a mistake by the post-game analysis is never played).
 
-Cyberdemon loads its own dedicated depth-3 book (`public/cyberdemon-book.json`: **2,661 canonical positions**,
-searched at 400,000 nodes with `--topK 2` so only the top 1-2 safest/trappiest engine lines are expanded per node),
+Cyberdemon loads its own dedicated depth-3 book (`public/cyberdemon-book.json`: **1,519 canonical positions**,
+searched at 1,000,000 nodes with Cyberdemon's weights and `--topK 3`),
 falling back automatically to `opening-book.json` if the file is absent.
 
 Limits: "wins a stone" is not "wins the game", the lookahead is 4 stones, and it was measured against engines, not people.
@@ -67,7 +67,7 @@ Rebuild with:
 
 ```bash
 npm run book                         # Ultra book (depth 2, 300k nodes)
-npm run cyberbook                    # Cyberdemon book (depth 3, 400k nodes, topK 2, resumable)
+npm run cyberbook                    # Cyberdemon book (depth 3, 1M nodes, topK 3, resumable; delete the state file to rebuild)
 npm run cyberbook -- --seconds 3600  # override per-run time cap (default 300 s)
 ```
 
@@ -89,7 +89,7 @@ Without a book file the game simply searches every move.
 
 1. **During play** each position the engine reached gets a small bias after a win/loss/draw, so lines
    that lost are slightly less attractive next time (`learning.js`).
-2. **After a lost game** (Intermediate and up) a background worker re-examines the engine's last 16
+2. **After a lost game** (Intermediate to Ultra; Cyberdemon games are skipped and it ignores stored corrections) a background worker re-examines the engine's last 16
    moves with a much larger search. A move is only called a *mistake* if a clearly better move exists,
    the verdict survives a second, larger search, and the position was not already hopeless.
    The position the mistake led to is remembered with a strong penalty (and the better move's position with a
@@ -107,16 +107,14 @@ Ultra's engine at twice the search budget (4M base / 6M escalated nodes, 16 s / 
 * **Background pondering** (`src/game/engineClient.js`, `src/engine/engine.worker.js`): during the human's turn,
   Cyberdemon runs a capped warm-up search (`1.2M` nodes / `2.5 s`). Once idle, the worker stays alive so the
   next move reuses the hot transposition table.
-* **Dedicated depth-3 trap book** (`public/cyberdemon-book.json`, 2,661 canonical positions) with sharpest-line
+* **Dedicated depth-3 trap book** (`public/cyberdemon-book.json`, 1,519 canonical positions) with sharpest-line
   selection (`CYBERDEMON.book`: tighter `pressureTemp`, higher `trapBoost`, unsafe moves filtered out).
 * **Terminal-safe tactical cliff tie-break** (`pickByCliff` in `search.js`): among equal moves within
   `baseVarietyMargin = 4`, prefers the line where the largest share of legal opponent replies drop by >= 80 points.
   Evaluates terminal outcomes via `getResult(s)` and non-terminal replies via 1-ply `quiesce()`, restoring board
   state in `try/finally`.
-* **Cold conversion:** once ahead by >100 points (`CYBERDEMON.coldScoreThreshold`), variety switches off so
-  winning positions are converted without randomness.
 * **Weaponized pacing & HUD tells** (`src/game/humanize.js`, `src/game/useMorrisGame.js`): instant snap-captures
-  and blunder responses (`120-250 ms`), dread pauses (`2.5-3.5 s`) on forced wins and quiet killer moves, and
+  and blunder responses (`350-600 ms`), dread pauses (`2.5-3.5 s`) on forced wins and quiet killer moves, and
   real score-backed status flashes (`FORCED WIN IN N`, `BLUNDER DETECTED`, `COLD LOCK`).
 * **Null-move pruning tested & OFF:** gated NMP (`options.useNullMove`) is implemented in `search.js` for the
   non-flying sliding midgame (`onBoard > 4`), but lost **2-7 (3 draws)** over 12 games at 80,000 nodes due to
@@ -137,7 +135,7 @@ times the search, not more. Not yet measured: higher budgets (200,000+) and huma
 * `node tools/experiment-missed-forced-mills.mjs --games 300 --engineNodes 200000 --maxK 6 --seconds 3000` - counts how
   often the engine's move keeps a forced mill that the exact solver finds. Note: a "miss" is not necessarily a mistake
   (the engine often prefers a stronger plan than taking a mill immediately), so judge ideas by match results.
-* `node tools/build-opening-book.mjs --depth 3 --nodes 400000 --topK 2 --out public/cyberdemon-book.json` - deeper,
+* `node tools/build-opening-book.mjs --cyber --depth 3 --nodes 1000000 --topK 3 --out public/cyberdemon-book.json` - deeper,
   narrow-branching opening book (resumable).
 
 ## Reliability (`src/game/engineClient.js`)

@@ -48,9 +48,18 @@ export class TranspositionTable {
     this.moves = new Int32Array(this.size);
     this.moves.fill(-1);
     this.used = 0;
+    this.ages = new Uint8Array(this.size); // search generation that wrote each slot
+    this.generation = 0;
+  }
+
+  /** Call at the start of a search to let it replace entries left over from earlier searches. */
+  newSearch() {
+    this.generation = (this.generation + 1) & 255;
   }
 
   clear() {
+    this.ages.fill(0);
+    this.generation = 0;
     this.keys.fill(0);
     this.depths.fill(0);
     this.flags.fill(TT_EMPTY);
@@ -79,12 +88,13 @@ export class TranspositionTable {
     const prevFlag = this.flags[idx];
     if (prevFlag !== TT_EMPTY && this.keys[idx] === key) {
       if (depth < this.depths[idx]) return;
-    } else if (prevFlag !== TT_EMPTY && depth < this.depths[idx]) {
+    } else if (prevFlag !== TT_EMPTY && depth < this.depths[idx] && this.ages[idx] === this.generation) {
       return;
     } else if (prevFlag === TT_EMPTY) {
       this.used++;
     }
     this.keys[idx] = key;
+    this.ages[idx] = this.generation;
     this.depths[idx] = depth;
     this.flags[idx] = flag;
     this.scores[idx] = score;

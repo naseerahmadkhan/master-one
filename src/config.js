@@ -168,9 +168,11 @@ export const CYBERDEMON = {
   baseMs: 16000,
   escalatedMs: 20000,
   ttBits: 21, // 2,097,152 flat TT slots so deep + pondered searches do not thrash
+  ttAging: false, // let new searches replace old table entries; test with: match.mjs --preset aging
   useNullMove: false, // tested 2-7 worse vs baseline at 80k nodes (midgame zugzwang); kept gated off
+  verifyFactor: 0.4, // extra nodes for the equal-move check (x the move budget)
+  verifyMs: 0, // extra time for it; keep below WATCHDOG_EXTRA_MS (8000)
   baseVarietyMargin: 4, // tight equal-move pool for cliff-move tie-breaking
-  coldScoreThreshold: 100, // once ahead by >= 1 stone, drop variety to 0
   cliffDropThreshold: 80, // human reply drop (points) counted as a mistake in cliff scoring
   cliffMinBestReplies: 1,
   ponder: {
@@ -261,8 +263,8 @@ export const THINK = {
 
 /** Weaponized pacing overrides used exclusively by Cyberdemon mode. */
 export const CYBERDEMON_THINK = {
-  punishMin: 120,
-  punishMax: 250,
+  punishMin: 350, // not shorter than the player's 320 ms slide
+  punishMax: 600,
   punishScoreJump: 90,
   dreadMin: 2500,
   dreadMax: 3500,

@@ -185,10 +185,15 @@ export function findBestMove(state, options = {}) {
   const table = options.tt instanceof TranspositionTable
     ? options.tt
     : new TranspositionTable(maxNodes >= 200000 ? 19 : 17);
+  if (options.ttAging) table.newSearch();
   const path = new Set();
   const killers = [];
   const history = new Array(25 * 24).fill(0);
   const startTime = Date.now();
+  let deadline = startTime + maxMs;
+  // Extra budget for the equal-move check, as a share of maxNodes and in milliseconds.
+  const verifyFactor = options.verifyFactor === undefined ? 0.4 : options.verifyFactor;
+  const verifyMs = options.verifyMs || 0;
   let nodes = 0;
   let limit = maxNodes;
   let canAbort = false;
@@ -282,7 +287,7 @@ export function findBestMove(state, options = {}) {
   function quiesce(alpha, beta, ply, qDepth) {
     nodes++;
     if (canAbort && nodes > limit) throw ABORT;
-    if (canAbort && (nodes & SEARCH.timeCheckMask) === 0 && Date.now() - startTime > maxMs) throw ABORT;
+    if (canAbort && (nodes & SEARCH.timeCheckMask) === 0 && Date.now() > deadline) throw ABORT;
 
     if (totalPieces(s, s.turn) < 3) return -WIN + ply;
     const standPat = evaluate(s, evalWeights);
@@ -334,7 +339,7 @@ export function findBestMove(state, options = {}) {
   function search(depth, alpha, beta, ply, isNull = false) {
     nodes++;
     if (canAbort && nodes > limit) throw ABORT;
-    if (canAbort && (nodes & SEARCH.timeCheckMask) === 0 && Date.now() - startTime > maxMs) throw ABORT;
+    if (canAbort && (nodes & SEARCH.timeCheckMask) === 0 && Date.now() > deadline) throw ABORT;
 
     if (totalPieces(s, s.turn) < 3) return -WIN + ply;
     if (s.quiet >= RULES.quietPliesForDraw) return drawScore(ply);
@@ -705,17 +710,15 @@ export function findBestMove(state, options = {}) {
     }
   }
 
-  const coldConversion = cliffTieBreak && best.score > CYBERDEMON.coldScoreThreshold;
   let chosen = best.move;
   let candidates = 1;
   let alternatives = [best.move]; // moves the search verified as equal to the best (within `margin`)
-  // Cyberdemon still analyses near-equal alternatives when converting an advantage;
-  // cold conversion suppresses random weakening, not the tactical cliff tie-break.
-  if (variety && (!coldConversion || cliffTieBreak) && margin > 0 && best.depth >= 2 && Math.abs(best.score) < WIN - 100) {
+  if (variety && margin > 0 && best.depth >= 2 && Math.abs(best.score) < WIN - 100) {
     s = cloneState(state);
     path.clear();
     canAbort = true;
-    limit = Math.max(maxNodes, nodes) + Math.ceil(maxNodes * 0.4) + 300;
+    limit = Math.max(maxNodes, nodes) + Math.ceil(maxNodes * verifyFactor) + 300;
+    if (verifyMs) deadline = Math.max(deadline, Date.now() + verifyMs);
     const floor = best.score - margin;
     const pool = [best.move, best.move];
     try {
